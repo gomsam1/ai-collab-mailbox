@@ -1,0 +1,13 @@
+node_modules/
+.wrangler/
+.dev.vars*
+wrangler.self-host.jsonc
+.env
+.env.*
+*.log
+
+# --- 설치 도구가 만드는 개인 파일 (GitHub 에 올리지 않습니다) ---
+my-keys/
+INSTALL_REPORT.txt
+.install-state.json
+.install-bootstrap.sql

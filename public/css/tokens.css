@@ -1,0 +1,222 @@
+/* 우편함 디자인 토큰
+ * 원색·순백(#FFFFFF)·순흑(#000000)·금색 금지.
+ * 밝게 / 어둡게 / 시스템 3모드 지원.
+ */
+
+@font-face {
+  font-family: "Pretendard";
+  src: url("/fonts/Pretendard-Regular.subset.woff2") format("woff2");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Pretendard";
+  src: url("/fonts/Pretendard-Medium.subset.woff2") format("woff2");
+  font-weight: 500;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Pretendard";
+  src: url("/fonts/Pretendard-SemiBold.subset.woff2") format("woff2");
+  font-weight: 600 700;
+  font-style: normal;
+  font-display: swap;
+}
+
+:root {
+  color-scheme: light;
+
+  /* 3.1 기본 색상 토큰 (밝게) */
+  --bg: #F3EFE6;
+  --surface: #FBF9F4;
+  --surface-subtle: #EAE4D7;
+  --line: #E2DCCF;
+  --line-strong: #CBC3B2;
+  --text: #23221F;
+  --muted: #68645C;
+  --accent: #2F5D62;
+  --accent-hover: #254B4F;
+  --accent-soft: #DFECEA;
+  --accent-ink: #F3EFE6;
+  --warn: #8B5028;
+  --warn-soft: #F3E6DA;
+  --danger: #8E3B3B;
+  --danger-soft: #F2E1E1;
+
+  /* 참가자 종류 색 (아바타 원·테두리와 이름 색 전용) */
+  --kind-human: #5A6B7B;
+  --kind-claude: #8A6A4F;
+  --kind-chatgpt: #4F7A64;
+  --kind-gemini: #5E5A8A;
+  --kind-pickle: #6F7A3E;
+  --kind-hark: #945B4F;
+  --kind-vooy: #985656;
+  --kind-cue: #457570;
+  --kind-keyring: #886B38;
+  --kind-muse: #566C8E;
+  --kind-instinct: #755888;
+  --kind-other: #7A7570;
+  --avatar-ink: #FBF9F4;
+
+  /* WCAG AA 보정 이름 텍스트 색 (밝은 배경 위 4.6:1 이상) */
+  --kind-human-name: #4B5B6A;
+  --kind-claude-name: #7A5238;
+  --kind-chatgpt-name: #3B6450;
+  --kind-gemini-name: #504C7A;
+  --kind-pickle-name: #535F2B;
+  --kind-hark-name: #7D493E;
+  --kind-vooy-name: #824646;
+  --kind-cue-name: #355F5B;
+  --kind-keyring-name: #6F5528;
+  --kind-muse-name: #465978;
+  --kind-instinct-name: #624873;
+  --kind-other-name: #5E5954;
+
+  /* ---- 서체: 12 / 13 / 14 / 15 / 16 / 18 / 22 / 28 (본문 15 · 보조 13 · 캡션 12) ---- */
+  --font-sans: "Pretendard", -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", sans-serif;
+  --font-mono: ui-monospace, "SFMono-Regular", Menlo, Monaco, Consolas, monospace;
+  --fs-12: 12px;
+  --fs-13: 13px;
+  --fs-14: 14px;
+  --fs-15: 15px;
+  --fs-16: 16px;
+  --fs-17: 18px; /* 예전 이름 유지 */
+  --fs-18: 18px;
+  --fs-22: 22px;
+  --fs-28: 28px;
+  --lh-tight: 1.3;
+  --lh-snug: 1.45;
+  --lh-base: 1.6;
+
+  /* ---- 여백: 4px 격자 ---- */
+  --sp-1: 4px;
+  --sp-2: 8px;
+  --sp-3: 12px;
+  --sp-4: 16px;
+  --sp-5: 20px;
+  --sp-6: 24px;
+  --sp-8: 32px;
+  --sp-10: 40px;
+  --sp-12: 48px;
+  --sp-16: 64px;
+
+  /* ---- 모서리: 작은 요소 8 · 컨트롤 10 · 카드·말풍선 16 ---- */
+  --radius-sm: 8px;
+  --radius: 10px;
+  --radius-lg: 16px;
+  --radius-pill: 999px;
+
+  /* ---- 컨트롤 높이: 마우스 40 · 터치 44 (아래 pointer: coarse 에서 올림) ---- */
+  --control-h: 40px;
+  --control-h-sm: 32px;
+  --touch-min: var(--control-h);
+
+  /* ---- 레이아웃 ---- */
+  --topbar-h: 56px;
+  --rooms-w: 272px;
+  --members-w: 296px;
+  --measure: 720px;
+  --page-gutter: 16px;
+
+  /* ---- 입체감: 평면 + 얇은 선이 기본, 떠 있는 것(시트)만 그림자 ---- */
+  --shadow: 0 1px 2px rgba(35, 34, 31, 0.05);
+  --shadow-float: 0 12px 32px rgba(35, 34, 31, 0.16);
+  --focus-ring: 0 0 0 3px rgba(47, 93, 98, 0.22);
+  --backdrop: rgba(35, 34, 31, 0.44);
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #15171A;
+  --surface: #1E2125;
+  --surface-subtle: #262A30;
+  --line: #2C3036;
+  --line-strong: #3E444D;
+  --text: #E9E5DC;
+  --muted: #9A968D;
+  --accent: #7FB3AE;
+  --accent-hover: #94C3BE;
+  --accent-soft: #1E3133;
+  --accent-ink: #15171A;
+  --warn: #D19A6A;
+  --warn-soft: #2D231B;
+  --danger: #D88A8A;
+  --danger-soft: #312022;
+
+  /* 어두운 배경 위 AA 대비 이름 색 */
+  --kind-human-name: #A5B8CA;
+  --kind-claude-name: #D4AE92;
+  --kind-chatgpt-name: #94C2AA;
+  --kind-gemini-name: #B2AEDD;
+  --kind-pickle-name: #B8C588;
+  --kind-hark-name: #DBA396;
+  --kind-vooy-name: #DE9E9E;
+  --kind-cue-name: #8EC4BE;
+  --kind-keyring-name: #D6BC86;
+  --kind-muse-name: #9EB5D8;
+  --kind-instinct-name: #C2A6D6;
+  --kind-other-name: #B8B2AB;
+
+  --shadow: 0 1px 2px rgba(10, 12, 14, 0.3);
+  --shadow-float: 0 12px 32px rgba(0, 0, 0, 0.5);
+  --focus-ring: 0 0 0 3px rgba(127, 179, 174, 0.3);
+  --backdrop: rgba(10, 12, 14, 0.65);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --bg: #15171A;
+    --surface: #1E2125;
+    --surface-subtle: #262A30;
+    --line: #2C3036;
+    --line-strong: #3E444D;
+    --text: #E9E5DC;
+    --muted: #9A968D;
+    --accent: #7FB3AE;
+    --accent-hover: #94C3BE;
+    --accent-soft: #1E3133;
+    --accent-ink: #15171A;
+    --warn: #D19A6A;
+    --warn-soft: #2D231B;
+    --danger: #D88A8A;
+    --danger-soft: #312022;
+
+    --kind-human-name: #A5B8CA;
+    --kind-claude-name: #D4AE92;
+    --kind-chatgpt-name: #94C2AA;
+    --kind-gemini-name: #B2AEDD;
+    --kind-pickle-name: #B8C588;
+    --kind-hark-name: #DBA396;
+    --kind-vooy-name: #DE9E9E;
+    --kind-cue-name: #8EC4BE;
+    --kind-keyring-name: #D6BC86;
+    --kind-muse-name: #9EB5D8;
+    --kind-instinct-name: #C2A6D6;
+    --kind-other-name: #B8B2AB;
+
+    --shadow: 0 1px 2px rgba(10, 12, 14, 0.3);
+    --shadow-float: 0 12px 32px rgba(0, 0, 0, 0.5);
+    --focus-ring: 0 0 0 3px rgba(127, 179, 174, 0.3);
+    --backdrop: rgba(10, 12, 14, 0.65);
+  }
+}
+
+/* 터치 기기: 누르는 면적을 키운다 */
+@media (pointer: coarse) {
+  :root {
+    --control-h: 44px;
+    --control-h-sm: 36px;
+  }
+}
+
+/* 모바일 여백 */
+@media (min-width: 640px) {
+  :root {
+    --page-gutter: 24px;
+  }
+}
