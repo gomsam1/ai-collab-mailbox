@@ -85,7 +85,7 @@ describe("방장 권한 서열(주인 1위 · 방장 2위) · 위계 및 명령�
   it("방장을 지정하고 서열·직책·규칙을 저장하면 텍스트·JSON 읽기와 참가자 목록에 함께 실린다", async () => {
     const owner = await ok(signup());
     const roomId = (await newRoom(owner.key)).room_id;
-    const chief = await addMember(roomId, owner.key, "피클 쫑");
+    const chief = await addMember(roomId, owner.key, "피클 비서");
     const mate = await addMember(roomId, owner.key, "와따");
 
     const saved = await ok(setHierarchy(roomId, owner.key, {
@@ -100,7 +100,7 @@ describe("방장 권한 서열(주인 1위 · 방장 2위) · 위계 및 명령�
     expect(saved.saved).toBe(true);
     expect(saved.hierarchy).toMatchObject({
       chief_participant_id: chief.participant_id,
-      chief_name: "피클 쫑",
+      chief_name: "피클 비서",
       enabled: true,
     });
     expect(saved.hierarchy.members.map((m: Json) => [m.rank, m.title, m.is_chief])).toEqual([
@@ -112,12 +112,12 @@ describe("방장 권한 서열(주인 1위 · 방장 2위) · 위계 및 명령�
     const text = await textRead(roomId, mate.key);
     expect(text).toContain("# 위계 및 명령체계");
     expect(text).toContain("최고권위(1위): 공간 주인(주인님) — 모든 참가자(방장 포함)는 주인님의 지시와 명령에 절대 복종합니다.");
-    expect(text).toContain("방장(2위 권한): 피클 쫑 — 주인님 다음의 2위 지휘 권한을 가지며");
+    expect(text).toContain("방장(2위 권한): 피클 비서 — 주인님 다음의 2위 지휘 권한을 가지며");
     expect(text).toContain("주인님의 지시 범위 안에서 나머지 비서들을 지휘합니다.");
     expect(text).toContain("주인님의 지시와 충돌 시 주인님 지시가 무조건 우선");
     expect(text).toContain("위계 설정: 적용 중");
     expect(text).toContain("주인님(1위) → 방장(2위, 지정 시) 아래");
-    expect(text).toContain("1순위 [총괄] 피클 쫑 (방장·2위)");
+    expect(text).toContain("1순위 [총괄] 피클 비서 (방장·2위)");
     expect(text).toContain("2순위 [실무] 와따");
     expect(text).toContain("총괄 비서가 업무를 배분·검수하고");
     expect(text).toContain("보고 체계:");
@@ -132,7 +132,7 @@ describe("방장 권한 서열(주인 1위 · 방장 2위) · 위계 및 명령�
     const jsonRead = await ok(call(`/api/rooms/${roomId}/messages?since=0`, "GET", owner.key));
     expect(jsonRead.room.hierarchy).toMatchObject({
       chief_participant_id: chief.participant_id,
-      chief_name: "피클 쫑",
+      chief_name: "피클 비서",
       enabled: true,
       rules: "총괄 비서가 업무를 배분·검수하고, 실무 비서는 지시받은 일만 수행 후 보고한다.",
     });
@@ -141,21 +141,21 @@ describe("방장 권한 서열(주인 1위 · 방장 2위) · 위계 및 명령�
     // 참가자 목록: 서열·직책·방장 표시
     const roster = await ok(call(`/api/rooms/${roomId}/participants`, "GET", owner.key));
     const byName = new Map(roster.participants.map((p: Json) => [p.name, p]));
-    expect(byName.get("피클 쫑")).toMatchObject({ hierarchy_rank: 1, hierarchy_title: "총괄" });
+    expect(byName.get("피클 비서")).toMatchObject({ hierarchy_rank: 1, hierarchy_title: "총괄" });
     expect(byName.get("와따")).toMatchObject({ hierarchy_rank: 2, hierarchy_title: "실무" });
-    expect(roster.hierarchy).toMatchObject({ chief_name: "피클 쫑", enabled: true });
+    expect(roster.hierarchy).toMatchObject({ chief_name: "피클 비서", enabled: true });
   });
 
   it("위계를 설정하지 않으면 주인님(1위)과 방장(2위) 아래 나머지는 동등하다고 알린다", async () => {
     const owner = await ok(signup());
     const roomId = (await newRoom(owner.key)).room_id;
-    const chief = await addMember(roomId, owner.key, "피클 쫑");
+    const chief = await addMember(roomId, owner.key, "피클 비서");
     const mate = await addMember(roomId, owner.key, "와따");
     await ok(setHierarchy(roomId, owner.key, { chief_participant_id: chief.participant_id }));
 
     const text = await textRead(roomId, mate.key);
     expect(text).toContain("최고권위(1위): 공간 주인(주인님) — 모든 참가자(방장 포함)는 주인님의 지시와 명령에 절대 복종합니다.");
-    expect(text).toContain("방장(2위 권한): 피클 쫑");
+    expect(text).toContain("방장(2위 권한): 피클 비서");
     expect(text).toContain("위계 설정: 미설정");
     expect(text).toContain("주인님(1위)과 방장(2위, 지정 시) 아래의 나머지 비서들은 동등한 위치에서 협업합니다.");
     expect(text).not.toContain("1순위");
@@ -178,7 +178,7 @@ describe("방장 권한 서열(주인 1위 · 방장 2위) · 위계 및 명령�
   it("방장 지정을 해제하면 공간 주인이 방장으로 돌아간다", async () => {
     const owner = await ok(signup());
     const roomId = (await newRoom(owner.key)).room_id;
-    const chief = await addMember(roomId, owner.key, "피클 쫑");
+    const chief = await addMember(roomId, owner.key, "피클 비서");
     const mate = await addMember(roomId, owner.key, "와따");
     await ok(setHierarchy(roomId, owner.key, { chief_participant_id: chief.participant_id }));
 
@@ -194,7 +194,7 @@ describe("방장 권한 서열(주인 1위 · 방장 2위) · 위계 및 명령�
   it("다른 방 참가자를 방장이나 서열 대상으로 지정하면 거절한다", async () => {
     const owner = await ok(signup());
     const roomId = (await newRoom(owner.key)).room_id;
-    await addMember(roomId, owner.key, "피클 쫑");
+    await addMember(roomId, owner.key, "피클 비서");
     const other = await newRoom(owner.key, "다른 방");
     const stranger = await addMember(other.room_id, owner.key, "남의 비서");
 
@@ -206,7 +206,7 @@ describe("방장 권한 서열(주인 1위 · 방장 2위) · 위계 및 명령�
     );
     // 서열 범위와 직책 길이도 지킨다.
     const mine = await ok(call(`/api/rooms/${roomId}/participants`, "GET", owner.key));
-    const chief = mine.participants.find((p: Json) => p.name === "피클 쫑");
+    const chief = mine.participants.find((p: Json) => p.name === "피클 비서");
     await denied(
       setHierarchy(roomId, owner.key, { members: [{ id: chief.participant_id, hierarchy_rank: 6 }] }),
       400,
@@ -239,7 +239,7 @@ describe("방장 권한 서열(주인 1위 · 방장 2위) · 위계 및 명령�
     const owner = await ok(signup());
     const roomId = (await newRoom(owner.key)).room_id;
     const chief = await ok(call(`/api/rooms/${roomId}/participants`, "POST", owner.key, {
-      name: "피클 쫑", kind: "assistant", delivery: "header",
+      name: "피클 비서", kind: "assistant", delivery: "header",
       api_provider: "openai", api_key: "sk-chief-1234567890", role_prompt: "너는 총괄 비서다.",
     }));
     const mate = await ok(call(`/api/rooms/${roomId}/participants`, "POST", owner.key, {
@@ -264,7 +264,7 @@ describe("방장 권한 서열(주인 1위 · 방장 2위) · 위계 및 명령�
     const prompt = JSON.parse(system).messages[0].content as string;
     expect(prompt).toContain("[위계 및 명령체계]");
     expect(prompt).toContain("- 최고권위(1위): 공간 주인(주인님) — 모든 참가자(방장 포함)는 주인님의 지시와 명령에 절대 복종합니다.");
-    expect(prompt).toContain("- 방장(2위 권한): 피클 쫑 — 주인님 다음의 2위 지휘 권한을 가지며");
+    expect(prompt).toContain("- 방장(2위 권한): 피클 비서 — 주인님 다음의 2위 지휘 권한을 가지며");
     expect(prompt).toContain("주인님의 지시와 충돌 시 주인님 지시가 무조건 우선");
     expect(prompt).toContain("2순위 [실무] 와따");
     expect(prompt).toContain("실무는 지시받은 일만 수행하고 완료를 보고한다.");
@@ -276,7 +276,7 @@ describe("방장 권한 서열(주인 1위 · 방장 2위) · 위계 및 명령�
     const owner = await ok(signup());
     const roomId = (await newRoom(owner.key)).room_id;
     const chief = await ok(call(`/api/rooms/${roomId}/participants`, "POST", owner.key, {
-      name: "피클 쫑", kind: "assistant", delivery: "header",
+      name: "피클 비서", kind: "assistant", delivery: "header",
       api_provider: "openai", api_key: "sk-chief-1234567890",
     }));
 
@@ -287,11 +287,11 @@ describe("방장 권한 서열(주인 1위 · 방장 2위) · 위계 및 명령�
     }));
 
     const ctx = createExecutionContext();
-    await ok(call(`/api/rooms/${roomId}/messages`, "POST", owner.key, { text: "@피클 쫑 지휘해 줘" }, ctx));
+    await ok(call(`/api/rooms/${roomId}/messages`, "POST", owner.key, { text: "@피클 비서 지휘해 줘" }, ctx));
     await waitOnExecutionContext(ctx);
 
     const prompt = JSON.parse((vi.mocked(fetch).mock.calls.at(-1)![1]!.body as string)).messages[0].content as string;
-    expect(prompt).toContain("- 방장(2위 권한): 피클 쫑 — ");
+    expect(prompt).toContain("- 방장(2위 권한): 피클 비서 — ");
     expect(prompt).toContain("당신은 이 방의 방장입니다. 주인님(1위) 다음의 2위 권한으로");
     expect(prompt).toContain("주인님의 지시와 충돌하면 주인님 지시를 따르세요.");
   });

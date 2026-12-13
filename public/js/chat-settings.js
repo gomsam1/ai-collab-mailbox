@@ -13,7 +13,7 @@ const THEME_STORAGE_KEY = "ai-collab-mailbox.v2.theme";
 export const CHAT_SKINS = Object.freeze([
   {
     id: "arsen",
-    label: "바라기 서재",
+    label: "기본 서재",
     desc: "따뜻한 종이 질감과 청록 포인트 (기본)",
   },
   {

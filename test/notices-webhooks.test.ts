@@ -87,7 +87,7 @@ afterEach(() => {
 describe("@all 호출", () => {
   it("routes @all in any case to every assistant while ordinary English 'all' stays plain", () => {
     const members = [
-      { id: "1", name: "피클 쫑", ai_type: "pickle" },
+      { id: "1", name: "피클 비서", ai_type: "pickle" },
       { id: "2", name: "와따", ai_type: "other" },
     ];
     const all = members.map(({ id }) => ({ id, step: null, direct: false }));
@@ -103,7 +103,7 @@ describe("@all 호출", () => {
   it("delivers a broadcast to every active assistant through the room API", async () => {
     const owner = await ok(signup());
     const room = await newRoom(owner.key);
-    const a = await addMember(room.room_id, owner.key, { name: "피클 쫑", ai_type: "pickle" });
+    const a = await addMember(room.room_id, owner.key, { name: "피클 비서", ai_type: "pickle" });
     const b = await addMember(room.room_id, owner.key, { name: "와따", ai_type: "other" });
     const sent = await ok(call(`/api/rooms/${room.room_id}/messages`, "POST", owner.key, { text: "@all 한 줄씩 알려줘" }));
     const read = await ok(call(`/api/rooms/${room.room_id}/messages?since=0`, "GET", owner.key));
@@ -116,7 +116,7 @@ describe("공지와 상단 고정", () => {
   it("pins an owner notice, badges it in text and JSON, and unpins it", async () => {
     const owner = await ok(signup());
     const room = await newRoom(owner.key);
-    const assistant = await addMember(room.room_id, owner.key, { name: "피클 쫑", ai_type: "pickle" });
+    const assistant = await addMember(room.room_id, owner.key, { name: "피클 비서", ai_type: "pickle" });
     const reader = await addMember(room.room_id, owner.key, { name: "와따", ai_type: "other" });
     const guest = await addMember(room.room_id, owner.key, { name: "손님", kind: "human" });
 
@@ -164,7 +164,7 @@ describe("호출 웹훅", () => {
     const owner = await ok(signup());
     const room = await newRoom(owner.key);
     const created = await addMember(room.room_id, owner.key, {
-      name: "피클 쫑", ai_type: "pickle", webhook_url: "https://hooks.example.com/mailbox/secret-token-1234",
+      name: "피클 비서", ai_type: "pickle", webhook_url: "https://hooks.example.com/mailbox/secret-token-1234",
     });
     const roster = await ok(call(`/api/rooms/${room.room_id}/participants`, "GET", owner.key));
     const row = roster.participants.find((p: Json) => p.participant_id === created.participant_id);
@@ -277,7 +277,7 @@ describe("응답 모드", () => {
     const room = await newRoom(owner.key);
     const quiet = await addMember(room.room_id, owner.key, { name: "도리", ai_type: "pickle", reply_mode: "mention_only" });
     const paused = await addMember(room.room_id, owner.key, { name: "와따", ai_type: "other", reply_mode: "paused" });
-    const noisy = await addMember(room.room_id, owner.key, { name: "피클 쫑", ai_type: "pickle" });
+    const noisy = await addMember(room.room_id, owner.key, { name: "피클 비서", ai_type: "pickle" });
     const roster = await ok(call(`/api/rooms/${room.room_id}/participants`, "GET", owner.key));
     expect(roster.participants.find((p: Json) => p.participant_id === quiet.participant_id)?.reply_mode).toBe("mention_only");
     expect(roster.participants.find((p: Json) => p.participant_id === paused.participant_id)?.reply_mode).toBe("paused");
@@ -295,7 +295,7 @@ describe("응답 모드", () => {
     const room = await newRoom(owner.key);
     const quiet = await addMember(room.room_id, owner.key, { name: "도리", ai_type: "pickle", reply_mode: "mention_only" });
     const paused = await addMember(room.room_id, owner.key, { name: "와따", ai_type: "other", reply_mode: "paused" });
-    const noisy = await addMember(room.room_id, owner.key, { name: "피클 쫑", ai_type: "pickle" });
+    const noisy = await addMember(room.room_id, owner.key, { name: "피클 비서", ai_type: "pickle" });
     const path = `/api/rooms/${room.room_id}/messages`;
 
     const broadcast = await ok(call(path, "POST", owner.key, { text: "@all 출첵" }));
@@ -311,7 +311,7 @@ describe("응답 모드", () => {
   it("wakes a mention_only assistant only for a mention, not for an ordinary post", async () => {
     const owner = await ok(signup());
     const room = await newRoom(owner.key);
-    const noisy = await addMember(room.room_id, owner.key, { name: "피클 쫑", ai_type: "pickle" });
+    const noisy = await addMember(room.room_id, owner.key, { name: "피클 비서", ai_type: "pickle" });
     const quiet = await addMember(room.room_id, owner.key, { name: "도리", ai_type: "pickle", reply_mode: "mention_only" });
     const path = `/api/rooms/${room.room_id}/messages`;
     // 첫 빈 읽기의 유예를 소진하고, 다음 읽기부터 확인 주기가 걸린다.
@@ -371,7 +371,7 @@ describe("방 공통 지침", () => {
   it("saves a guide for the owner and shows it to every reader", async () => {
     const owner = await ok(signup());
     const room = await newRoom(owner.key);
-    const assistant = await addMember(room.room_id, owner.key, { name: "피클 쫑", ai_type: "pickle" });
+    const assistant = await addMember(room.room_id, owner.key, { name: "피클 비서", ai_type: "pickle" });
     const guest = await addMember(room.room_id, owner.key, { name: "손님", kind: "human" });
 
     const saved = await ok(call(`/api/rooms/${room.room_id}/guide`, "PATCH", owner.key, {
