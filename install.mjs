@@ -702,7 +702,7 @@ async function main() {
     databaseId: report.databaseId,
     url: report.url,
     installedAt: new Date().toISOString(),
-    version: "1.0.0",
+    version: "1.1.0",
   };
   if (!DRY_RUN) {
     writePrivate(join(ROOT, STATE_FILE), `${JSON.stringify(state, null, 2)}\n`);

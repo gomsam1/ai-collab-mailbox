@@ -2227,6 +2227,98 @@ label:not(.check-row) {
 .pinned-slot:empty,
 .guide-slot:empty { display: none; }
 
+/* =========================================================================
+   방 대화 검색·상태 필터 (2.12)
+   ========================================================================= */
+.room-filter {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-2);
+  padding: var(--sp-2) max(var(--sp-4), calc((100% - var(--measure)) / 2)) 0;
+  flex-shrink: 0;
+}
+
+.filter-search-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  flex: 1 1 180px;
+  min-width: 140px;
+}
+
+.filter-search {
+  width: 100%;
+  min-height: 32px;
+  padding: 0 30px 0 var(--sp-3);
+  font-size: var(--fs-13);
+}
+
+.filter-search::-webkit-search-cancel-button,
+.filter-search::-webkit-search-decoration { display: none; }
+
+.filter-clear {
+  position: absolute;
+  right: 4px;
+  width: 24px;
+  height: 24px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--muted);
+  font-size: var(--fs-12);
+  line-height: 1;
+  cursor: pointer;
+}
+
+.filter-clear:hover { background: var(--surface-subtle); color: var(--text); }
+.filter-clear[hidden] { display: none; }
+
+.filter-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-1);
+}
+
+.filter-chip {
+  min-height: 28px;
+  padding: 0 var(--sp-3);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-pill);
+  background: var(--surface);
+  color: var(--muted);
+  font-size: var(--fs-12);
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.filter-chip:hover { border-color: var(--line-strong); color: var(--text); }
+.filter-chip:focus-visible { outline: none; box-shadow: var(--focus-ring); }
+
+.filter-chip.is-on {
+  background: var(--accent-soft);
+  border-color: transparent;
+  color: var(--accent);
+}
+
+.filter-count {
+  margin-left: auto;
+  color: var(--muted);
+  font-size: var(--fs-12);
+  font-variant-numeric: tabular-nums;
+}
+
+.filter-count:empty { display: none; }
+
+@media (max-width: 559px) {
+  .room-filter { gap: var(--sp-1) var(--sp-2); }
+  .filter-count { margin-left: 0; }
+}
+
 .pinned-notice {
   margin-top: var(--sp-2);
   border: 1px solid var(--accent);

@@ -7,8 +7,8 @@ import {
   SENSITIVE_PATTERN,
   kindMeta,
   resolveIntervalMinutes,
-} from "./constants.js?v=2.10.0";
-import { applyTheme, getThemeMode, onThemeChange } from "./theme.js?v=2.10.0";
+} from "./constants.js?v=2.12.0";
+import { applyTheme, getThemeMode, onThemeChange } from "./theme.js?v=2.12.0";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 

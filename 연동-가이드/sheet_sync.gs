@@ -4,6 +4,7 @@
  * 기능 A (시트 → 우편함)
  *   `우편함_전송` 탭에서 `전송상태`가 비어 있고 `내용`이 있는 행을 우편함 방에 올리고
  *   `전송완료` + 우편함 글 번호를 적는다.
+ *   `답장대상` 칸에 글 번호(`58` 또는 `#58`)를 적으면 그 글에 단 답장(`reply_to`)으로 올라간다.
  * 기능 B (우편함 → 시트)
  *   우편함 작업 목록(GET /api/rooms/{방}/tasks)을 읽어 `우편함_작업현황` 탭을 최신 상태로 맞춘다.
  * 기능 C (우편함 → 시트)
@@ -37,7 +38,8 @@ var CFG = {
   SEND_TAB: '우편함_전송',
   TASK_TAB: '우편함_작업현황',
   INBOX_TAB: '우편함_수신함',
-  SEND_HEADERS: ['등록일시', '유형', '수신자', '우선순위', '내용', '전송상태', '우편함글번호', '비고'],
+  // 새 시트의 표준 머리글. `답장대상`은 내용 바로 뒤에 둔다.
+  SEND_HEADERS: ['등록일시', '유형', '수신자', '우선순위', '내용', '답장대상', '전송상태', '우편함글번호', '비고'],
   TASK_HEADERS: ['글번호', '상태', '상태표시', '제목', '담당', '맡은시각', '최근진행', '기한', '등록시각', '맡기만료', '종료시각', '동기화시각'],
   INBOX_HEADERS: ['글번호', '시각', '보낸사람', '유형', '답장대상', '내용', '비고'],
   INBOX_PAGE: 50,          // 우편함이 한 번에 주는 최대 건수(서버 고정값)
@@ -55,7 +57,11 @@ var CFG = {
   TRIGGER_MINUTES: 10
 };
 
-var COL = { WHEN: 1, TYPE: 2, TO: 3, PRIORITY: 4, TEXT: 5, STATUS: 6, ID: 7, NOTE: 8 };
+// 머리글 이름 → 열 키. `우편함_전송` 탭의 열 위치는 실행할 때마다 머리글로 찾는다(예전 시트 호환).
+var SEND_COLUMN_KEYS = {
+  '등록일시': 'WHEN', '유형': 'TYPE', '수신자': 'TO', '우선순위': 'PRIORITY', '내용': 'TEXT',
+  '답장대상': 'REPLY', '전송상태': 'STATUS', '우편함글번호': 'ID', '비고': 'NOTE'
+};
 var INBOX_COL = { ID: 1, WHEN: 2, SENDER: 3, TYPE: 4, REPLY: 5, TEXT: 6, NOTE: 7 };
 
 /** 시트를 열면 생기는 메뉴. */
@@ -146,6 +152,7 @@ function runSync_() {
     lines.push('① 시트 → 우편함: 보냄 ' + out.sent + '건' +
       (out.failed ? ', 실패 ' + out.failed + '건' : '') +
       (out.skipped ? ', 건너뜀 ' + out.skipped + '건' : ''));
+    if (out.note) lines.push('  · ' + out.note);
     if (out.stopped) lines.push('  · ' + out.stopped);
     lines.push('② 우편함 → 시트: 작업 ' + incoming.count + '건 반영' +
       (incoming.error ? ' (오류: ' + incoming.error + ')' : ''));
@@ -176,94 +183,113 @@ function safeAlert_(title, message) {
  * 성공하면 `전송상태`=전송완료, `우편함글번호`=글 번호를 적는다.
  */
 function syncToMailbox_() {
-  var sheet = ensureSheet_(CFG.SEND_TAB, CFG.SEND_HEADERS);
+  var layout = ensureSendSheet_();
+  var result = { sent: 0, failed: 0, skipped: 0, stopped: '', note: '' };
+  if (!layout.safe) {
+    result.stopped = layout.message;
+    return result;
+  }
+  var sheet = layout.sheet;
+  var col = layout.cols;
+  if (layout.message) result.note = layout.message;
   var lastRow = sheet.getLastRow();
-  var result = { sent: 0, failed: 0, skipped: 0, stopped: '' };
   if (lastRow < 2) return result;
 
-  var width = CFG.SEND_HEADERS.length;
+  var width = layout.width;
   var values = sheet.getRange(2, 1, lastRow - 1, width).getValues();
   var sentThisRun = 0;
 
   for (var i = 0; i < values.length; i++) {
     var row = values[i];
-    var text = String(row[COL.TEXT - 1] === null ? '' : row[COL.TEXT - 1]).trim();
-    var status = String(row[COL.STATUS - 1] === null ? '' : row[COL.STATUS - 1]).trim();
+    var text = String(row[col.TEXT - 1] === null ? '' : row[col.TEXT - 1]).trim();
+    var status = String(row[col.STATUS - 1] === null ? '' : row[col.STATUS - 1]).trim();
     if (!text) continue;                     // 내용이 없으면 대기 상태로 둔다.
     if (status) continue;                    // 이미 처리된 행은 건드리지 않는다.
-    if (sentThisRun >= CFG.MAX_ROWS_PER_RUN) { result.stopped = '한 번에 ' + CFG.MAX_ROWS_PER_RUN + '건까지만 보냅니다. 다음 실행에서 이어서 보냅니다.'; break; }
+    if (sentThisRun >= CFG.MAX_ROWS_PER_RUN) {
+      result.stopped = '한 번에 ' + CFG.MAX_ROWS_PER_RUN + '건까지만 보냅니다. 다음 실행에서 이어서 보냅니다.';
+      break;
+    }
 
     var notes = [];
-    var type = String(row[COL.TYPE - 1] === null ? '' : row[COL.TYPE - 1]).trim().toLowerCase();
+    var type = String(row[col.TYPE - 1] === null ? '' : row[col.TYPE - 1]).trim().toLowerCase();
     if (!type) {
       type = syncProp_('MAILBOX_MSG_TYPE', CFG.DEFAULT_TYPE) || CFG.DEFAULT_TYPE;
     } else if (CFG.ALLOWED_TYPES.indexOf(type) < 0) {
       notes.push('유형 "' + type + '"은(는) 보낼 수 없어 chat으로 보냄');
       type = 'chat';
     }
-    var priority = String(row[COL.PRIORITY - 1] === null ? '' : row[COL.PRIORITY - 1]).trim().toLowerCase();
+    var priority = String(row[col.PRIORITY - 1] === null ? '' : row[col.PRIORITY - 1]).trim().toLowerCase();
     if (!priority) {
       priority = syncProp_('MAILBOX_PRIORITY', CFG.DEFAULT_PRIORITY) || CFG.DEFAULT_PRIORITY;
     } else if (CFG.ALLOWED_PRIORITIES.indexOf(priority) < 0) {
       notes.push('우선순위 "' + priority + '"은(는) 없어 normal로 보냄');
       priority = 'normal';
     }
-    var to = String(row[COL.TO - 1] === null ? '' : row[COL.TO - 1]).trim();
+    var to = String(row[col.TO - 1] === null ? '' : row[col.TO - 1]).trim();
+
+    // 답장대상(#58·58) → reply_to. 숫자가 아니면 답장 없이 보내고 비고에 남긴다.
+    var reply = parseReplyTarget_(row[col.REPLY - 1]);
+    if (reply.note) notes.push(reply.note);
 
     var fitted = syncFitText_(text);
     if (fitted.note) notes.push(fitted.note);
 
     var payload = { text: fitted.text, type: type, priority: priority };
     if (to) payload.to = to;
+    if (reply.id) payload.reply_to = String(reply.id);
 
     var response;
     try {
       response = apiPost_(payload);
     } catch (e) {
       notes.push('통신 오류: ' + syncErrorText_(e));
-      row[COL.NOTE - 1] = joinNotes_(row[COL.NOTE - 1], notes);
+      row[col.NOTE - 1] = joinNotes_(row[col.NOTE - 1], notes);
       values[i] = row;
       result.failed++;
-      result.stopped = '통신 오류로 이번 실행을 멈췄습니다. 다음 실행에서 다시 시도합니다.';
+      result.stopped = '통신 오류로 이번 실행을 멈춤니다. 다음 실행에서 다시 시도합니다.';
       break;
     }
 
     if (response.code === 200 && response.json && response.json.ok) {
-      row[COL.STATUS - 1] = CFG.STATUS_DONE;
-      row[COL.ID - 1] = response.json.id;
-      if (!row[COL.WHEN - 1]) row[COL.WHEN - 1] = stamp_(nowSeconds_());
-      row[COL.NOTE - 1] = joinNotes_(row[COL.NOTE - 1], notes);
+      row[col.STATUS - 1] = CFG.STATUS_DONE;
+      row[col.ID - 1] = response.json.id;
+      if (!row[col.WHEN - 1]) row[col.WHEN - 1] = stamp_(nowSeconds_());
+      row[col.NOTE - 1] = joinNotes_(row[col.NOTE - 1], notes);
       result.sent++;
       sentThisRun++;
     } else if (response.code === 409) {
-      row[COL.STATUS - 1] = CFG.STATUS_HOLD;
+      row[col.STATUS - 1] = CFG.STATUS_HOLD;
       notes.push('같은 내용을 10분 안에 이미 보낸 글이 있습니다(중복). 방에 실제로 올라갔는지 확인한 뒤 상태 칸을 지우면 다시 보냅니다.');
-      row[COL.NOTE - 1] = joinNotes_(row[COL.NOTE - 1], notes);
+      row[col.NOTE - 1] = joinNotes_(row[col.NOTE - 1], notes);
       result.failed++;
     } else if (response.code === 422) {
-      row[COL.STATUS - 1] = CFG.STATUS_FAIL;
+      row[col.STATUS - 1] = CFG.STATUS_FAIL;
       notes.push('민감한 값(비밀번호·인증번호 등)이 들어 있어 거절되었습니다. 내용을 고친 뒤 상태 칸을 지우면 다시 보냅니다.');
-      row[COL.NOTE - 1] = joinNotes_(row[COL.NOTE - 1], notes);
+      row[col.NOTE - 1] = joinNotes_(row[col.NOTE - 1], notes);
       result.failed++;
     } else if (response.code === 401 || response.code === 403) {
-      row[COL.NOTE - 1] = joinNotes_(row[COL.NOTE - 1], notes.concat(['열쇠가 거절되었습니다(' + response.code + '). 초기 설정 확인을 먼저 해 주세요.']));
+      row[col.NOTE - 1] = joinNotes_(row[col.NOTE - 1], notes.concat(['열쇠가 거절되었습니다(' + response.code + '). 초기 설정 확인을 먼저 해 주세요.']));
       result.failed++;
       result.stopped = '열쇠가 거절되어 이번 실행을 멈췄습니다.';
       values[i] = row;
       break;
     } else if (response.code === 429) {
-      row[COL.NOTE - 1] = joinNotes_(row[COL.NOTE - 1], notes.concat(['우편함 전송 한도에 걸렸습니다. 다음 실행에서 다시 시도합니다.']));
+      row[col.NOTE - 1] = joinNotes_(row[col.NOTE - 1], notes.concat(['우편함 전송 한도에 걸렸습니다. 다음 실행에서 다시 시도합니다.']));
       result.failed++;
       result.stopped = '전송 한도(분당 6건)에 걸려 이번 실행을 멈췄습니다.';
       values[i] = row;
       break;
     } else {
       var code = response.json && response.json.error ? response.json.error : ('HTTP ' + response.code);
+      // 답장대상이 그 방에 없는 글이면 서버가 400 reply_to_invalid 로 거역한다. 고칠 수 있게 남긴다.
+      if (code === 'reply_to_invalid') {
+        notes.push('답장대상 #' + reply.id + ' 이(가) 이 방에 없습니다. 번호를 고친 뒤 상태 칸을 지우면 다시 보냅니다.');
+      }
       var retryable = response.code >= 500;
       // 400·413 같은 입력 오류는 그대로 두면 매번 실패하므로 상태를 남겨 멈춘다.
-      if (!retryable) row[COL.STATUS - 1] = CFG.STATUS_FAIL;
-      notes.push('거절: ' + code + (retryable ? ' (다음 실행에서 다시 시도)' : ' — 내용이나 유형·수신자를 고친 뒤 상태 칸을 지우면 다시 보냅니다.'));
-      row[COL.NOTE - 1] = joinNotes_(row[COL.NOTE - 1], notes);
+      if (!retryable) row[col.STATUS - 1] = CFG.STATUS_FAIL;
+      notes.push('거절: ' + code + (retryable ? ' (다음 실행에서 다시 시도)' : ' — 내용이나 유형·수신자·답장대상을 고친 뒤 상태 칸을 지우면 다시 보냅니다.'));
+      row[col.NOTE - 1] = joinNotes_(row[col.NOTE - 1], notes);
       result.failed++;
     }
     values[i] = row;
@@ -273,6 +299,108 @@ function syncToMailbox_() {
     sheet.getRange(2, 1, values.length, width).setValues(values);
   }
   return result;
+}
+
+/**
+ * `우편함_전송` 탭을 준비하고 열 위치를 머리글로 찾는다.
+ *
+ * - 탭이 없으면 표준 머리글 9개(답장대상 포함)로 새로 만든다.
+ * - 이미 있는 탭은 1행 머리글을 읽어 이름으로 열을 찾는다. 그래서 예전에 만든 시트
+ *   (답장대상이 없거나 열이 5개뿐인 시트)도 있던 열과 값을 그대로 두고 빠진 머리글만
+ *   오른쪽 끝에 덧붙인다 — 가운데에 열을 끼워 넣지 않으므로 이미 적힌 값이 밀리지 않는다.
+ * - 1행에서 아는 머리글을 하나도 못 찾으면(사람이 만든 다른 표) 값을 건드리지 않고 safe:false 로
+ *   돌려주어 안내만 한다.
+ */
+function ensureSendSheet_() {
+  var book = spreadsheet_();
+  var sheet = book.getSheetByName(CFG.SEND_TAB);
+  if (!sheet) {
+    sheet = book.insertSheet(CFG.SEND_TAB);
+    sheet.getRange(1, 1, 1, CFG.SEND_HEADERS.length).setValues([CFG.SEND_HEADERS]);
+    sheet.setFrozenRows(1);
+    sheet.getRange(1, 1, 1, CFG.SEND_HEADERS.length).setFontWeight('bold');
+    sheet.getRange(1, 1, 1, CFG.SEND_HEADERS.length).setBackground('#f1f3f4');
+    var fresh = sequentialSendColumns_(1);
+    for (var c = 1; c <= CFG.SEND_HEADERS.length; c++) {
+      sheet.setColumnWidth(c, c === fresh.TEXT ? 420 : 120);
+    }
+    return { sheet: sheet, cols: fresh, width: CFG.SEND_HEADERS.length, safe: true, message: '' };
+  }
+
+  var width = Math.max(1, Number(sheet.getLastColumn()) || 1);
+  var head = readSendHeaders_(sheet, width);
+
+  var cols = {};
+  var known = 0;
+  for (var k = 0; k < CFG.SEND_HEADERS.length; k++) {
+    var at = head.indexOf(CFG.SEND_HEADERS[k]);
+    if (at >= 0) {
+      cols[SEND_COLUMN_KEYS[CFG.SEND_HEADERS[k]]] = at + 1;
+      known++;
+    }
+  }
+  if (!known) {
+    return {
+      sheet: sheet, cols: {}, width: width, safe: false,
+      message: '「' + CFG.SEND_TAB + '」 탭 1행에서 머리글을 알아보지 못해 이번 실행에서는 보내지 않았습니다. ' +
+        '1행에 ' + CFG.SEND_HEADERS.join('·') + ' 를 넣은 뒤 다시 실행해 주세요(값은 건드리지 않았습니다).'
+    };
+  }
+
+  var added = [];
+  var next = width;
+  for (var j = 0; j < CFG.SEND_HEADERS.length; j++) {
+    var key = SEND_COLUMN_KEYS[CFG.SEND_HEADERS[j]];
+    if (cols[key]) continue;
+    next += 1;
+    cols[key] = next;
+    sheet.getRange(1, next).setValue(CFG.SEND_HEADERS[j]);
+    sheet.setColumnWidth(next, key === 'TEXT' ? 420 : 120);
+    added.push(CFG.SEND_HEADERS[j]);
+  }
+
+  return {
+    sheet: sheet, cols: cols, width: Math.max(width, next), safe: true,
+    message: added.length
+      ? '「' + CFG.SEND_TAB + '」 탭에 열을 더했습니다: ' + added.join('·') + ' (기존 열과 값은 그대로)'
+      : ''
+  };
+}
+
+/** `우편함_전송` 1행 머리글을 앞뒤 공백을 지워 돌려준다(읽기만 한다). */
+function readSendHeaders_(sheet, width) {
+  var raw = sheet.getRange(1, 1, 1, Math.max(1, width || CFG.SEND_HEADERS.length)).getValues()[0];
+  var out = [];
+  for (var i = 0; i < raw.length; i++) {
+    out.push(String(raw[i] === null || raw[i] === undefined ? '' : raw[i]).trim());
+  }
+  return out;
+}
+
+/** 표준 머리글을 startCol부터 차례로 놓았을 때의 열 위치. */
+function sequentialSendColumns_(startCol) {
+  var cols = {};
+  for (var i = 0; i < CFG.SEND_HEADERS.length; i++) {
+    cols[SEND_COLUMN_KEYS[CFG.SEND_HEADERS[i]]] = startCol + i;
+  }
+  return cols;
+}
+
+/**
+ * `답장대상` 칸 → 답장할 글 번호.
+ *   '#58' · '58' · ' 58 ' → 58
+ *   비었으면 0(답장 아님)
+ *   숫자가 아니면 0 + 안내 문구(답장 없이 보내고 비고에 남긴다)
+ */
+function parseReplyTarget_(value) {
+  var raw = String(value === null || value === undefined ? '' : value).trim();
+  if (!raw) return { id: 0, note: '' };
+  var text = raw.replace(/^#\s*/, '').replace(/\s+$/, '');
+  if (!/^[1-9]\d{0,15}$/.test(text)) {
+    var shown = raw.length > 20 ? raw.substring(0, 20) + '…' : raw;
+    return { id: 0, note: '답장대상 "' + shown + '" 은(는) 글 번호가 아니어서 답장 없이 보냈습니다(#58처럼 적으세요)' };
+  }
+  return { id: Number(text), note: '' };
 }
 
 /**
@@ -487,6 +615,7 @@ function setupCheck_() {
 
   lines.push('· 시트: ' + spreadsheet_().getName());
   lines.push('· 탭: 보내기 ' + CFG.SEND_TAB + ' / 작업현황 ' + CFG.TASK_TAB + ' / 수신함 ' + CFG.INBOX_TAB);
+  lines.push('· ' + sendTabReport_());
   if (room) {
     var cursor = Number(syncProp_(inboxCursorKey_(room), '0')) || 0;
     lines.push('· 수신함: ' + (cursor
@@ -516,6 +645,25 @@ function setupCheck_() {
 // ---------------------------------------------------------------------------
 // 시트 도우미
 // ---------------------------------------------------------------------------
+
+/** 설정 점검에 보여 줄 `우편함_전송` 탭 상태 한 줄(읽기만 한다). */
+function sendTabReport_() {
+  var sheet = spreadsheet_().getSheetByName(CFG.SEND_TAB);
+  if (!sheet) {
+    return CFG.SEND_TAB + ' 탭: 아직 없습니다. 동기화하면 ' + CFG.SEND_HEADERS.join('·') + ' 머리글로 만듭니다.';
+  }
+  var head = readSendHeaders_(sheet, Math.max(1, Number(sheet.getLastColumn()) || 1));
+  var parts = [];
+  for (var i = 0; i < CFG.SEND_HEADERS.length; i++) {
+    var name = CFG.SEND_HEADERS[i];
+    var at = head.indexOf(name);
+    if (at >= 0) parts.push(name);
+    else parts.push(name + '(없음)');
+  }
+  var missing = parts.filter(function (p) { return p.indexOf('(없음)') > 0; });
+  return CFG.SEND_TAB + ' 탭 열: ' + parts.join(' · ') +
+    (missing.length ? ' — 다음 동기화에서 빠진 머리글을 오른쪽 끝에 만듭니다(기존 값은 그대로).' : '');
+}
 
 function spreadsheet_() {
   var active = SpreadsheetApp.getActiveSpreadsheet();

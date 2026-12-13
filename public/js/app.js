@@ -1,7 +1,7 @@
 // AI 협업 우편함 v2 메인 앱 컨트롤러 (화면 1~9 라우팅 · 폴링 · 보안 수칙 통합)
 
-import { apiRequest, isAuthRefusal } from "./api.js?v=2.10.0";
-import { applyChatPreferences, notifyAssistantReply, openChatSettings, shouldSubmitMessage } from "./chat-settings.js?v=2.10.0";
+import { apiRequest, isAuthRefusal } from "./api.js?v=2.12.0";
+import { applyChatPreferences, notifyAssistantReply, openChatSettings, shouldSubmitMessage } from "./chat-settings.js?v=2.12.0";
 import {
   BRAND_NAME,
   HERO_TAGLINE,
@@ -16,7 +16,7 @@ import {
   errorMessage,
   kindMeta,
   validateMessageInput,
-} from "./constants.js?v=2.10.0";
+} from "./constants.js?v=2.12.0";
 import {
   buildAvatar,
   buildHeroIllustration,
@@ -34,7 +34,7 @@ import {
   isLongMessage,
   nowSeconds,
   refreshLiveCheckNodes,
-} from "./dom.js?v=2.10.0";
+} from "./dom.js?v=2.12.0";
 import {
   clearRoomKey,
   clearSpaceKey,
@@ -48,7 +48,7 @@ import {
   setRoomRemember,
   setSpaceKey,
   setSpaceRemember,
-} from "./keystore.js?v=2.10.0";
+} from "./keystore.js?v=2.12.0";
 import {
   createSheetManager,
   makeTwoStepButton,
@@ -60,11 +60,12 @@ import {
   openRoomCreateSheet,
   openRoomManageSheet,
   serverParticipantStatus,
-} from "./sheets.js?v=2.10.0&history=2&maintenance=1";
-import { PARTICIPANT_FILTERS, participantNotes, participantRole, participantRoleLabel } from "./participant-avatar.js?v=2.10.0";
-import { initTheme } from "./theme.js?v=2.10.0";
-import { createImagePicker, createImageViewer, formatImageBytes, postImage } from "./images.js?v=2.10.0";
+} from "./sheets.js?v=2.12.0&history=2&maintenance=1";
+import { PARTICIPANT_FILTERS, participantNotes, participantRole, participantRoleLabel } from "./participant-avatar.js?v=2.12.0";
+import { initTheme } from "./theme.js?v=2.12.0";
+import { createImagePicker, createImageViewer, formatImageBytes, postImage } from "./images.js?v=2.12.0";
 import { buildDashboardPage } from "./dashboard.js?v=3";
+import { MSG_FILTERS, filterMessages } from "./message-filter.js?v=2.12.0";
 
 initTheme();
 applyChatPreferences();
@@ -115,6 +116,9 @@ const state = {
   imageDraft: null,
   imageRevision: null,
   memberFilter: "all",
+  // 방 대화 검색·상태 필터(방을 바꾸면 비운다). 폴링으로 다시 그려도 그대로 유지된다.
+  msgSearch: "",
+  msgFilter: "all", // 'all' | 'pending' | 'active' | 'done'
   guestMeta: { roomName: "", meName: "", meId: "" },
   replyTo: null,
   pinnedNotice: null,
@@ -843,7 +847,7 @@ function buildSaveKeyView(enrollment) {
                   ...enrollment.recoveryCodes.map((c, i) => `${String(i + 1).padStart(2, "0")}. ${c}`),
                   "",
                 ].join("\n");
-                downloadTextFile("ai-collab-mailbox-recovery-codes.txt", body);
+                downloadTextFile("arsen-mailbox-recovery-codes.txt", body);
                 copyFeedback.textContent = "복구 코드 txt 파일을 저장했습니다.";
               },
             },
@@ -1160,6 +1164,8 @@ function resetRoomView(roomId) {
   resetHistory();
   state.guestMeta = { roomName: "", meName: "", meId: "" };
   state.memberFilter = "all";
+  state.msgSearch = "";
+  state.msgFilter = "all";
   state.replyTo = null;
   state.pinnedNotice = null;
   state.noticeCollapsed = false;
@@ -2232,6 +2238,126 @@ function messageTagChips(m) {
   return chips;
 }
 
+/* ----------------------------------------------------------------
+   방 대화 검색·상태 필터 (v2.12.0)
+   - 검색어·상태는 state 에 두고, 바뀔 때 대화 목록만 다시 그린다(입력 초점·폴링 유지).
+   - 판정 규칙은 message-filter.js 한 곳에 있다.
+   ---------------------------------------------------------------- */
+function answeredSummaryFor(message) {
+  const targets = state.questions.get(message.id);
+  if (!targets || !targets.size) return null;
+  let total = 0;
+  let unanswered = 0;
+  for (const target of targets.values()) {
+    total += 1;
+    if (target.answered_at === null) unanswered += 1;
+  }
+  return total ? { total, unanswered } : null;
+}
+
+function isFilteringMessages() {
+  return Boolean(state.msgSearch.trim()) || state.msgFilter !== "all";
+}
+
+function visibleMessages(list) {
+  if (!isFilteringMessages()) return list;
+  return filterMessages(list, {
+    query: state.msgSearch,
+    filter: state.msgFilter,
+    answeredOf: answeredSummaryFor,
+  });
+}
+
+/** 검색어·상태를 바꾼 뒤: 대화 목록만 다시 그린다. */
+function refreshFilteredTimeline() {
+  const box = document.getElementById("messages-scroll-box");
+  if (box) renderMessagesTimeline(box);
+}
+
+function resetMessageFilters() {
+  state.msgSearch = "";
+  state.msgFilter = "all";
+  // 화면의 검색창·칩도 함께 되돌린다(대화 목록만 다시 그리므로 입력칸은 직접 맞춘다).
+  const input = document.getElementById("room-search-input");
+  if (input) input.value = "";
+  const clear = document.querySelector(".filter-clear");
+  if (clear) clear.hidden = true;
+  for (const chip of document.querySelectorAll(".filter-chip")) {
+    const on = chip.dataset.filter === "all";
+    chip.classList.toggle("is-on", on);
+    chip.setAttribute("aria-pressed", String(on));
+  }
+  refreshFilteredTimeline();
+  input?.focus?.();
+}
+
+function buildRoomFilterBar() {
+  const input = el("input", {
+    id: "room-search-input",
+    className: "input filter-search",
+    type: "search",
+    autocomplete: "off",
+    spellcheck: "false",
+    placeholder: "본문 · 보낸사람 · #글번호 검색",
+    "aria-label": "방 대화 검색",
+    value: state.msgSearch,
+  });
+  const clearBtn = el(
+    "button",
+    {
+      type: "button",
+      className: "filter-clear",
+      "aria-label": "검색어 지우기",
+      title: "검색어 지우기",
+      hidden: !state.msgSearch,
+      onClick: () => {
+        input.value = "";
+        state.msgSearch = "";
+        clearBtn.hidden = true;
+        refreshFilteredTimeline();
+        input.focus();
+      },
+    },
+    "✕",
+  );
+  input.addEventListener("input", () => {
+    state.msgSearch = input.value;
+    clearBtn.hidden = !input.value;
+    refreshFilteredTimeline();
+  });
+
+  const chips = el("div", { className: "filter-chips", role: "group", "aria-label": "대화 상태 필터" });
+  for (const option of MSG_FILTERS) {
+    const on = state.msgFilter === option.id;
+    const chip = el("button", {
+      type: "button",
+      className: `filter-chip${on ? " is-on" : ""}`,
+      dataset: { filter: option.id },
+      "aria-pressed": on ? "true" : "false",
+      text: option.label,
+      onClick: () => {
+        if (state.msgFilter === option.id) return;
+        state.msgFilter = option.id;
+        for (const other of chips.children) {
+          const isOn = other === chip;
+          other.classList.toggle("is-on", isOn);
+          other.setAttribute("aria-pressed", String(isOn));
+        }
+        refreshFilteredTimeline();
+      },
+    });
+    chips.appendChild(chip);
+  }
+
+  return el(
+    "div",
+    { className: "room-filter", role: "search", "aria-label": "대화 찾기" },
+    el("div", { className: "filter-search-row" }, input, clearBtn),
+    chips,
+    el("span", { id: "filter-count", className: "filter-count", role: "status", "aria-live": "polite" }),
+  );
+}
+
 function renderMessagesTimeline(scrollBox, prepended = false, newMessages = []) {
   imageViewer.resetViewport();
   const oldTop = scrollBox.scrollTop;
@@ -2276,6 +2402,10 @@ function renderMessagesTimeline(scrollBox, prepended = false, newMessages = []) 
 
   // 렌더링 직전에도 항상 30일 만료 필터 강제 적용
   const fresh = filterFreshMessages(state.messages, nowSeconds(), state.retentionDays);
+  const filtering = isFilteringMessages();
+  const visible = visibleMessages(fresh);
+  const countNode = document.getElementById("filter-count");
+  if (countNode) countNode.textContent = filtering ? `${visible.length} / ${fresh.length}건` : "";
   if (!fresh.length) {
     scrollBox.appendChild(
       el(
@@ -2299,6 +2429,18 @@ function renderMessagesTimeline(scrollBox, prepended = false, newMessages = []) 
     return;
   }
 
+  if (!visible.length) {
+    scrollBox.appendChild(
+      el(
+        "div",
+        { className: "empty-state" },
+        el("p", { text: "조건에 맞는 글이 없어요" }),
+        el("button", { type: "button", className: "btn btn-sm", text: "검색·필터 지우기", onClick: resetMessageFilters }),
+      ),
+    );
+    return;
+  }
+
   const generation = state.sessionGen;
   const view = state.roomGen;
   const isCurrent = () => generation === state.sessionGen && view === state.roomGen;
@@ -2309,7 +2451,7 @@ function renderMessagesTimeline(scrollBox, prepended = false, newMessages = []) 
 
   let prevSender = null;
   let prevAt = 0;
-  for (const m of fresh) {
+  for (const m of visible) {
     const dk = dateKeyOf(m.created_at);
     const newDay = Boolean(dk && dk !== prevDateKey);
     if (newDay) {
@@ -2802,7 +2944,7 @@ async function exportCurrentRoom(format, roomId, isGuest, valid) {
   }
   const mime = { md: "text/markdown", txt: "text/plain", csv: "text/csv", json: "application/json" }[format];
   const parts = format === "json" ? ["[\n", ...chunks.flatMap((c, i) => i ? [",\n", c] : [c]), "\n]\n"] : chunks;
-  downloadTextFile(`ai-collab-mailbox-${roomId}.${format}`, new Blob(parts, { type: mime + ";charset=utf-8" }));
+  downloadTextFile(`arsen-mailbox-${roomId}.${format}`, new Blob(parts, { type: mime + ";charset=utf-8" }));
 }
 
 async function openSpaceSettings(trigger) {
@@ -3442,7 +3584,7 @@ function buildSettingsPane() {
                   type: "button",
                   className: "btn",
                   onClick: () =>
-                    downloadTextFile("ai-collab-mailbox-recovery-codes.txt", codes.join("\n") + "\n"),
+                    downloadTextFile("arsen-mailbox-recovery-codes.txt", codes.join("\n") + "\n"),
                 },
                 icon("download", "icon-sm"),
                 "txt 저장",
@@ -3990,6 +4132,7 @@ function renderOwnerApp() {
     el("div", { id: "room-guide-slot", className: "guide-slot" }),
     el("div", { id: "pinned-notice-slot", className: "pinned-slot" }),
     statusSlot,
+    room ? buildRoomFilterBar() : null,
     msgScrollBox,
     room ? buildComposer({ isGuest: false }) : null,
   );
@@ -4235,6 +4378,7 @@ function renderGuestRoomApp() {
     el("div", { id: "room-guide-slot", className: "guide-slot" }),
     el("div", { id: "pinned-notice-slot", className: "pinned-slot" }),
     statusSlot,
+    buildRoomFilterBar(),
     el("main", { id: "main-focus", tabindex: "-1", className: "chat-pane" }, msgScrollBox),
     buildComposer({ isGuest: true }),
   );
