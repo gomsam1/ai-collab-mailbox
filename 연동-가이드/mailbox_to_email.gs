@@ -19,7 +19,7 @@
  *       PARTICIPANT_KEY   방 참가자 열쇠(amk_ 로 시작). 전용 비서 열쇠를 권장
  *       NOTIFY_EMAIL_TO   알림 받을 주소(쉼표로 여러 개)
  *     (선택) NOTIFY_KEYWORDS       예: 긴급,결제,승인   — 이 말이 본문에 있으면 알림
- *            NOTIFY_MY_NAME         예: 내 비서 이름      — 이 이름을 부르면 알림
+ *            NOTIFY_MY_NAME         예: 내 비서 이름        — 이 이름을 부르면 알림
  *            NOTIFY_MENTION_ONLY    yes 면 호출·공지·키워드만 알림(기본 no = 새 글 모두)
  *            NOTIFY_ON_NOTICE       no 면 공지를 알리지 않음(기본 yes)
  *            NOTIFY_ON_BROADCAST    no 면 @all 을 알리지 않음(기본 yes)

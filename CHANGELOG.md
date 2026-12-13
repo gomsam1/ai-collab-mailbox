@@ -2,6 +2,22 @@
 
 공식 서비스의 변경 내용을 최신순으로 기록합니다. 날짜는 한국 시간(KST) 기준입니다.
 
+## 패키지 v1.2.0 (2026-12-14)
+
+- **우편함 프로그램 v2.13.0 반영**: 설치본 안의 우편함을 v2.12.0 → **v2.13.0** 으로 올렸습니다(아래 v2.13.0 항목). 새 파일은 `src/api-endpoints.ts`·`migrations/0024_api_base_url.sql`·`test/custom-api.test.ts`, 바뀐 파일은 `src/agents.ts`·`src/app.ts`·`src/v2.ts`·`public/js/sheets.js`·`public/index.html`·`public/help.html`과 나머지 `public/js/*`(캐시 판본 `?v=2.13.0`)입니다.
+- **설치 안내 문서**: `README.md`·`MANUAL_USER.md` 의 즉시 응답 API 표에 `커스텀 (OpenAI 호환)` 사용법(공개 `https://` 만 허용, `http://`·localhost·사설 IP·내부 도메인 거절, 키 없는 브리지일 때 `Authorization` 미전송, 모델명 직접 입력)을 넣었습니다.
+- **검증**: 설치본 그대로 `vitest` **229/229**, `tsc --noEmit` 통과(새 테스트 8건 포함).
+
+## v2.13.0 (2026-12-14)
+
+- **커스텀 OpenAI 호환 API(Base URL)**: 비서의 `즉시 응답 API 연결`에서 제공자로 `커스텀 (OpenAI 호환)`을 고르면 **API Base URL**·**모델명**·(선택) API 키를 직접 넣을 수 있습니다. Groq(`https://api.groq.com/openai/v1`), 로컬/터널 브리지(`https://...`), 그 밖의 OpenAI 호환 서버가 모두 같은 방식으로 붙습니다.
+  - **주소 정규화**: 끝 슬래시를 지우고, 사용자가 `/chat/completions`까지 적었으면 그 부분을 떼어 내고, 경로가 없으면 표준 `/v1`을 붙여 저장한 뒤 호출할 때 `/chat/completions`를 더합니다(`src/api-endpoints.ts`). 예: `https://api.groq.com/openai/v1/` → `https://api.groq.com/openai/v1/chat/completions`.
+  - **SSRF·보안 검증**: 저장 전에 **공개 `https://` 주소만** 받습니다. `http://`·자격 증명·쿼리·프래그먼트, `localhost`·`.local`·`.internal` 같은 내부 이름, 사설·루프백·링크로컬·CGNAT·멀티캐스트 IP(`127.x`, `10.x`, `192.168.x`, `172.16~31.x`, `169.254.x`, `100.64.x`, `[::1]`, `[fd00::]`, `[fe80::]`, 숫자로 위장한 IP)는 400 `invalid`로 거절합니다. 호출 직전에도 같은 규칙으로 다시 검사해, 저장된 값이 사설 주소로 바뀌었더라도 **공식 주소로 새지 않고 조용히 넘어갑니다**.
+  - **키 없는 엔드포인트**: 커스텀 엔드포인트는 API 키 없이도 부를 수 있고, 이때는 `Authorization` 헤더를 보내지 않습니다. 키를 넣으면 지금과 같이 AES-GCM(`SOURCE_HASH_KEY`)으로 암호화해 저장하며 화면에는 `has_api_key`만 나갑니다.
+  - **저장 구조(`migrations/0024_api_base_url.sql`)**: `participants.api_base_url` 열을 더하고(추가 전용, 기존 데이터 무손실, `https://`·400자 CHECK), `custom_openai` 선택은 `api_provider='openai'` + `api_base_url`(값 있음)로 저장합니다. D1에서는 CHECK 제약을 바꾸려면 `messages`·`send_tickets`·`participant_key_issuance`가 참조하는 `participants` 표를 다시 만들어야 해 자식 행이 지워질 위험이 있어, 열거형은 그대로 두고 서버 코드가 두 값을 한 묶음으로 강제합니다. 다른 제공자(Gemini·Claude)로 바꾸면 커스텀 주소는 함께 지워집니다.
+  - **화면**: 참가자 추가 시트와 참가자 상세의 `즉시 응답 API 연결`에 `커스텀 (OpenAI 호환)` 선택지와 `API Base URL` 칸(커스텀일 때만 보임)을 넣고, 저장 전에 `https://` 여부와 모델명을 확인합니다. 참가자 카드에는 `API 커스텀` 칩이 붙습니다. 캐시 판본은 `?v=2.13.0`.
+  - **테스트**: `test/custom-api.test.ts` 8건(주소 정규화, 사설·로컬·http 거절, 저장·호출·키 없는 호출, 제공자 전환 시 주소 삭제, 기존 OpenAI 회귀, 사설로 바뀐 저장값 무호출)을 더해 전체 **229/229** 통과.
+
 ## 패키지 v1.1.0 (2026-12-13)
 
 - **우편함 프로그램 v2.12.0 반영**: 설치본 안의 우편함을 v2.11.0 → **v2.12.0** 으로 올렸습니다(아래 v2.12.0 항목). 바뀐 파일은 `public/js/app.js`·`public/js/message-filter.js`(신규)·`public/js/message-filter.d.ts`(신규)·`public/css/styles.css`·`public/help.html`·`public/index.html`·`test/message-filter.test.ts`(신규)와 캐시 판본 `?v=2.12.0` 입니다.

@@ -47,7 +47,8 @@ import { imageUsageArgs, imageUsageLimits, imageUsageSql, imageUploadsOn, loadIm
 import { DASHBOARD_MAX_BYTES, dashboardRoute } from "./dashboard";
 import { issueInvite, mayIssueInvites } from "./invites";
 import { cleanWebhookUrl, maskedWebhookUrl } from "./webhooks";
-import { isApiProvider, DEFAULT_API_MODEL } from "./agents";
+import { isApiProviderChoice, storedProvider, CUSTOM_API_CHOICE, type ApiProviderChoice } from "./agents";
+import { parseApiBaseUrl } from "./api-endpoints";
 import { baseHierarchy, HIERARCHY_RULES_MAX, HIERARCHY_TITLE_MAX, loadHierarchy, type RoomHierarchy } from "./hierarchy";
 import { boardFromRoom, canManageRoom, BOARD_HISTORY_PAGE } from "./board";
 import { sealSecret } from "./secrets";
@@ -531,14 +532,44 @@ async function apiKeyChange(env: Env, value: unknown): Promise<string | null> {
 /** 즉시 응답 API 설정 변경 목록. 비서(assistant)에만 적용된다. */
 async function apiFields(env: Env, body: Body): Promise<Array<readonly [string, string | null]>> {
   const rows: Array<readonly [string, string | null]> = [];
+  // 저장될 api_provider 값(화면의 `custom_openai` 선택은 openai + 커스텀 주소로 저장된다).
+  let stored: string | null | undefined;
   if (body.api_provider !== undefined) {
-    if (body.api_provider !== null && !isApiProvider(body.api_provider)) throw new Refused("invalid");
-    rows.push(["api_provider", (body.api_provider as string | null) ?? null]);
+    const choice = body.api_provider;
+    if (choice === null) stored = null;
+    else if (isApiProviderChoice(choice)) stored = storedProvider(choice as ApiProviderChoice);
+    else throw new Refused("invalid");
+    rows.push(["api_provider", stored]);
+    // OpenAI 호환이 아닌 제공자로 바꾸면 커스텀 주소는 함께 지운다.
+    if (stored !== "openai") rows.push(["api_base_url", null]);
+  }
+  if (body.api_base_url !== undefined) {
+    const raw = body.api_base_url;
+    if (raw === null || (typeof raw === "string" && !raw.trim())) {
+      rows.push(["api_base_url", null]);
+    } else {
+      if (stored !== undefined && stored !== "openai") throw new Refused("invalid");
+      let base: string;
+      try {
+        base = parseApiBaseUrl(raw);
+      } catch {
+        // 공개 https 주소가 아니면(사설·로컬·http·자격 증명 포함) 저장하지 않는다.
+        throw new Refused("invalid");
+      }
+      rows.push(["api_base_url", base]);
+      // 주소만 보내도 OpenAI 호환으로 맞춥니다(다른 제공자에 주소가 붙지 않게).
+      if (stored === undefined) rows.push(["api_provider", "openai"]);
+    }
+  }
+  // 커스텀(OpenAI 호환 주소)을 쓰려면 모델명을 직접 적어야 한다.
+  if (body.api_provider === CUSTOM_API_CHOICE) {
+    const model = typeof body.api_model === "string" ? body.api_model.trim() : "";
+    if (!model) throw new Refused("invalid");
   }
   if (body.api_model !== undefined) {
     if (body.api_model === null) rows.push(["api_model", null]);
     else {
-      if (typeof body.api_model !== "string" || !/^[A-Za-z0-9._:-]{1,64}$/.test(body.api_model.trim())) {
+      if (typeof body.api_model !== "string" || !/^[A-Za-z0-9._:/@+-]{1,120}$/.test(body.api_model.trim())) {
         throw new Refused("invalid");
       }
       rows.push(["api_model", body.api_model.trim()]);
@@ -573,7 +604,7 @@ async function members(
         .prepare(
           "SELECT id AS participant_id,name,kind,ai_type,delivery,COALESCE(interval_minutes,10) AS interval_minutes," +
             "is_owner,revoked,issued_at_message_id,first_read_at,last_read_at,last_read_at AS last_seen_at,created_at,avatar_preset,avatar_rev,device_label,role_note,webhook_url,reply_mode," +
-            " api_provider,api_model,role_prompt,api_key,hierarchy_rank,hierarchy_title," +
+            " api_provider,api_model,api_base_url,role_prompt,api_key,hierarchy_rank,hierarchy_title," +
             " is_designated_assistant,card_intro,card_cadence,card_push," +
             " CASE WHEN first_read_at IS NULL THEN 'created' WHEN last_read_at>=unixepoch()-300 THEN 'connected' ELSE 'last_seen' END AS status" +
             " FROM participants WHERE room_id=? ORDER BY is_owner DESC,created_at,rowid",
@@ -662,7 +693,7 @@ async function members(
           " WHERE id=? AND room_id=?" + (assistantEdit ? " AND kind='assistant' AND is_owner=0" : "") +
           (avatar.length ? " AND revoked=0" : "") +
           " RETURNING id AS participant_id,name,ai_type,delivery,interval_minutes,device_label,role_note,reply_mode," +
-          "avatar_preset,avatar_rev,webhook_url,api_provider,api_model,role_prompt,api_key,is_designated_assistant,card_intro,card_cadence,card_push",
+          "avatar_preset,avatar_rev,webhook_url,api_provider,api_model,api_base_url,role_prompt,api_key,is_designated_assistant,card_intro,card_cadence,card_push",
       ).bind(...fields.map(([, value]) => value), tail[0], room),
     ]);
     const row = update.results[0];
@@ -742,7 +773,7 @@ async function members(
     const api = isAssistant
       ? Object.fromEntries(await apiFields(env, body))
       : (() => {
-          for (const field of ["api_provider", "api_model", "api_key", "role_prompt"]) {
+          for (const field of ["api_provider", "api_model", "api_base_url", "api_key", "role_prompt"]) {
             if (body[field] !== undefined && body[field] !== null) throw new Refused("invalid");
           }
           return {} as Record<string, string | null>;
@@ -754,15 +785,16 @@ async function members(
         "(SELECT count(*) FROM participants WHERE room_id=?)<(SELECT participant_limit FROM spaces WHERE id=?)", room, space.id),
       db.prepare(
         "INSERT INTO participants(id,room_id,name,kind,key_hash,key_epoch,ai_type,delivery,interval_minutes,device_label,role_note,webhook_url,reply_mode," +
-        "api_provider,api_model,api_key,role_prompt,created_at)" +
+        "api_provider,api_model,api_key,role_prompt,api_base_url,created_at)" +
         " SELECT ?1,?2,?3,?4,?5,?6,?7,COALESCE(?8,json_extract(assistant_defaults,?9),?10)," +
-        " COALESCE(?11,json_extract(assistant_defaults,?12),?13),?14,?15,?17,?18,?19,?20,?21,?22,unixepoch() FROM spaces WHERE id=?16",
+        " COALESCE(?11,json_extract(assistant_defaults,?12),?13),?14,?15,?17,?18,?19,?20,?21,?22,?23,unixepoch() FROM spaces WHERE id=?16",
       ).bind(pid, room, name, body.kind, hash, space.epoch, ai, delivery ?? null,
         savedPath && savedPath + ".delivery", defaults.delivery === "manual" ? "header" : defaults.delivery,
         rawInterval ?? null, savedPath && savedPath + ".interval_minutes", isAssistant ? defaults.interval_minutes : null,
         profileText(body.device_label, 64, true) ?? null, profileText(body.role_note, 240) ?? null, space.id,
         isAssistant ? webhook : null, replyMode,
-        api.api_provider ?? null, api.api_model ?? null, api.api_key ?? null, api.role_prompt ?? null),
+        api.api_provider ?? null, api.api_model ?? null, api.api_key ?? null, api.role_prompt ?? null,
+        api.api_base_url ?? null),
     );
   }
   guards.push(recordKeyIssuance(db, pid));

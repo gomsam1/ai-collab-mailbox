@@ -1,5 +1,5 @@
-import { createImagePicker } from "./images.js?v=2.12.0";
-import { assistantDefault } from "./assistant-defaults.js?v=2.12.0";
+import { createImagePicker } from "./images.js?v=2.13.0";
+import { assistantDefault } from "./assistant-defaults.js?v=2.13.0";
 // 시트·모달 화면 모음 (화면 6 참가자 넣기, 화면 7 참가자 상세·재발급, 답 옮기기, 새 방·방 수정)
 // - 보안 수칙 4: 참가자 추가 창과 재발급 창을 열 때마다 전달 방식을 기본값 '헤더(header)'로 초기화
 // - 보안 수칙 6: 연결 상태(created / connected / last_seen)는 추측하지 않고 서버가 준 status 값만 표시
@@ -16,8 +16,8 @@ import {
   validateIntervalMinutesInput,
   validateMessageInput,
   validateNameInput,
-} from "./constants.js?v=2.12.0";
-import { AVATAR_PRESETS, PARTICIPANT_FILTERS, avatarThumbnail, participantNotes, participantRole, participantRoleLabel } from "./participant-avatar.js?v=2.12.0";
+} from "./constants.js?v=2.13.0";
+import { AVATAR_PRESETS, PARTICIPANT_FILTERS, avatarThumbnail, participantNotes, participantRole, participantRoleLabel } from "./participant-avatar.js?v=2.13.0";
 import {
   appendNodes,
   buildAvatar,
@@ -30,8 +30,8 @@ import {
   formatAgo,
   icon,
   resolveLastCheckedSeconds,
-} from "./dom.js?v=2.12.0";
-import { getKindUsageCounts, recordKindUsage } from "./keystore.js?v=2.12.0";
+} from "./dom.js?v=2.13.0";
+import { getKindUsageCounts, recordKindUsage } from "./keystore.js?v=2.13.0";
 
 /** 서버가 돌려준 status 값만으로 3단계 표시 정보를 만든다(클라이언트 추측 금지) */
 export function serverParticipantStatus(p) {
@@ -593,9 +593,21 @@ export function openAddParticipantSheet(
         el("option", { value: "openai", text: "OpenAI (GPT)" }),
         el("option", { value: "gemini", text: "Google Gemini" }),
         el("option", { value: "claude", text: "Anthropic Claude" }),
+        el("option", { value: "custom_openai", text: "커스텀 (OpenAI 호환)" }),
+      );
+      const apiBase = el("input", {
+        id: "add-member-api-base", className: "input", type: "url", maxlength: "400", autocomplete: "off",
+        placeholder: "https://api.groq.com/openai/v1",
+      });
+      const apiBaseField = el(
+        "div",
+        { className: "field", hidden: true },
+        el("label", { className: "field-label", for: "add-member-api-base", text: "API Base URL" }),
+        apiBase,
+        el("p", { className: "field-hint", text: "OpenAI 호환 주소만 됩니다(공개 https). 끝 슬래시와 /chat/completions 는 서버가 자동으로 맞춥니다." }),
       );
       const apiModel = el("input", {
-        id: "add-member-api-model", className: "input", maxlength: "64", autocomplete: "off",
+        id: "add-member-api-model", className: "input", maxlength: "120", autocomplete: "off",
         placeholder: "비우면 기본 모델",
       });
       const apiKey = el("input", {
@@ -605,15 +617,22 @@ export function openAddParticipantSheet(
       const apiRole = el("textarea", { id: "add-member-api-role", className: "textarea", rows: "2", maxlength: "1000" });
       apiRole.value = "";
       const apiDefaults = { "": "", openai: "gpt-4.1-mini", gemini: "gemini-2.5-flash", claude: "claude-sonnet-4-5" };
-      apiProvider.addEventListener("change", () => {
-        apiModel.placeholder = apiDefaults[apiProvider.value] ? `기본: ${apiDefaults[apiProvider.value]}` : "비우면 기본 모델";
-      });
+      const syncApiFields = () => {
+        const isCustom = apiProvider.value === "custom_openai";
+        apiBaseField.hidden = !isCustom;
+        apiModel.placeholder = isCustom
+          ? "예: llama-3.3-70b-versatile"
+          : apiDefaults[apiProvider.value] ? `기본: ${apiDefaults[apiProvider.value]}` : "비우면 기본 모델";
+        apiKey.placeholder = isCustom ? "API 키 (없으면 비워 두어도 됩니다)" : "제공사 API 키";
+      };
+      apiProvider.addEventListener("change", syncApiFields);
       const apiSection = el(
         "div",
         { className: "field" },
         el("span", { className: "field-label", text: "즉시 응답 API 연결 (선택)" }),
         el("p", { className: "field-hint", text: "키를 넣으면 이 비서가 방 글을 읽고 제공사 API로 직접 답합니다. 불러올 때만 복호화하며 화면에는 다시 보이지 않습니다." }),
         apiProvider,
+        apiBaseField,
         apiModel,
         apiKey,
         apiRole,
@@ -824,6 +843,20 @@ export function openAddParticipantSheet(
               errLine.hidden = false;
               return;
             }
+            const isCustomApi = apiProvider.value === "custom_openai";
+            const apiBaseValue = apiBase.value.trim();
+            if (isCustomApi) {
+              if (!/^https:\/\//i.test(apiBaseValue)) {
+                errLine.textContent = "커스텀 API 주소는 https://로 시작해야 합니다.";
+                errLine.hidden = false;
+                return;
+              }
+              if (!apiModel.value.trim()) {
+                errLine.textContent = "커스텀 API를 쓰려면 모델명을 입력하세요.";
+                errLine.hidden = false;
+                return;
+              }
+            }
             submitBtn.disabled = true;
             try {
               const delivery =
@@ -841,6 +874,7 @@ export function openAddParticipantSheet(
                       reply_mode: replyModeSelect.value,
                       ...(webhookValue ? { webhook_url: webhookValue } : {}),
                       ...(apiProvider.value ? { api_provider: apiProvider.value } : {}),
+                      ...(isCustomApi ? { api_base_url: apiBaseValue } : {}),
                       ...(apiModel.value.trim() ? { api_model: apiModel.value.trim() } : {}),
                       ...(apiKey.value.trim() ? { api_key: apiKey.value.trim() } : {}),
                       ...(apiRole.value.trim() ? { role_prompt: apiRole.value.trim() } : {}),
@@ -1071,7 +1105,7 @@ export function openParticipantDetailSheet(
             el("h3", { text: participant.name }),
             el("span", { className: "chip", text: meta.label }),
             participant.api_provider
-              ? el("span", { className: "chip chip-connected", text: "API " + (participant.api_provider === "openai" ? "GPT" : participant.api_provider === "gemini" ? "Gemini" : "Claude") })
+              ? el("span", { className: "chip chip-connected", text: "API " + (participant.api_base_url ? "커스텀" : participant.api_provider === "openai" ? "GPT" : participant.api_provider === "gemini" ? "Gemini" : "Claude") })
               : null,
             statusChipNode,
           ),
@@ -1125,16 +1159,37 @@ export function openParticipantDetailSheet(
         el("option", { value: "", text: "사용 안 함" }),
         el("option", { value: "openai", text: "OpenAI (GPT)" }),
         el("option", { value: "gemini", text: "Google Gemini" }),
-        el("option", { value: "claude", text: "Anthropic Claude" })) : null;
-      if (apiProviderSelect) apiProviderSelect.value = participant.api_provider || "";
+        el("option", { value: "claude", text: "Anthropic Claude" }),
+        el("option", { value: "custom_openai", text: "커스텀 (OpenAI 호환)" })) : null;
+      const apiIsCustom = participant.api_provider === "openai" && Boolean(participant.api_base_url);
+      if (apiProviderSelect) apiProviderSelect.value = apiIsCustom ? "custom_openai" : participant.api_provider || "";
       const apiModelInput = isAssistant ? el("input", {
-        id: "member-api-model", className: "input", maxlength: "64", autocomplete: "off",
+        id: "member-api-model", className: "input", maxlength: "120", autocomplete: "off",
         placeholder: "비우면 기본 모델", value: participant.api_model || "",
       }) : null;
+      const apiBaseInput = isAssistant ? el("input", {
+        id: "member-api-base", className: "input", type: "url", maxlength: "400", autocomplete: "off",
+        placeholder: "https://api.groq.com/openai/v1", value: participant.api_base_url || "",
+      }) : null;
+      const apiBaseField = apiBaseInput ? el("div", { className: "field" },
+        el("label", { className: "field-label", for: "member-api-base", text: "API Base URL (커스텀 OpenAI 호환)" }),
+        apiBaseInput,
+        el("p", { className: "field-hint", text: "OpenAI 호환 주소만 저장됩니다(공개 https). 비우면 제공사 공식 주소를 씁니다." })) : null;
+      if (apiBaseField) apiBaseField.hidden = !apiIsCustom;
       const apiKeyInput = isAssistant ? el("input", {
         id: "member-api-key", className: "input", type: "password", maxlength: "400", autocomplete: "off",
         placeholder: participant.has_api_key ? "등록됨 (변경 시에만 새 키 입력)" : "제공사 API 키",
       }) : null;
+      if (apiProviderSelect) apiProviderSelect.addEventListener("change", () => {
+        const isCustom = apiProviderSelect.value === "custom_openai";
+        if (apiBaseField) apiBaseField.hidden = !isCustom;
+        if (apiModelInput) apiModelInput.placeholder = isCustom ? "예: llama-3.3-70b-versatile" : "비우면 기본 모델";
+        if (apiKeyInput) {
+          apiKeyInput.placeholder = isCustom
+            ? "API 키 (없으면 비워 두어도 됩니다)"
+            : participant.has_api_key ? "등록됨 (변경 시에만 새 키 입력)" : "제공사 API 키";
+        }
+      });
       const apiKeyClear = isAssistant && participant.has_api_key
         ? el("input", { type: "checkbox", id: "member-api-key-clear" })
         : null;
@@ -1197,9 +1252,24 @@ export function openParticipantDetailSheet(
             else if (nextWebhook) changes.webhook_url = nextWebhook;
           }
           if (apiProviderSelect) {
+            const isCustom = apiProviderSelect.value === "custom_openai";
+            const baseValue = (apiBaseInput?.value || "").trim();
+            if (isCustom) {
+              if (!/^https:\/\//i.test(baseValue)) {
+                statusNotice.textContent = "커스텀 API 주소는 https://로 시작해야 합니다.";
+                save.disabled = false;
+                return;
+              }
+              if (!apiModelInput.value.trim()) {
+                statusNotice.textContent = "커스텀 API를 쓰려면 모델명을 입력하세요.";
+                save.disabled = false;
+                return;
+              }
+            }
             changes.api_provider = apiProviderSelect.value || null;
             changes.api_model = apiModelInput.value.trim() || null;
             changes.role_prompt = apiRoleInput.value.trim() || null;
+            changes.api_base_url = isCustom ? baseValue : null;
             if (apiKeyClear?.checked) changes.api_key = null;
             else if (apiKeyInput.value.trim()) changes.api_key = apiKeyInput.value.trim();
           }
@@ -1235,6 +1305,7 @@ export function openParticipantDetailSheet(
         webhookClear ? el("label", { className: "check-row" }, webhookClear, el("span", { text: "웹훅 주소 지우기" })) : null,
         apiProviderSelect ? el("span", { className: "field-label", text: "즉시 응답 API 연결 (선택)" }) : null,
         apiProviderSelect,
+        apiBaseField,
         apiModelInput,
         apiKeyInput,
         apiKeyClear ? el("label", { className: "check-row" }, apiKeyClear, el("span", { text: "API 키 지우기" })) : null,

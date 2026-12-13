@@ -825,7 +825,8 @@ async function refuseSendAttempt(env: Env, who: Participant, reason: Refused): P
 
 type MemberRow = {
   id: string; name: string; ai_type: string | null; webhook_url: string | null; reply_mode: string;
-  api_provider: string | null; api_model: string | null; api_key: string | null; role_prompt: string | null;
+  api_provider: string | null; api_model: string | null; api_key: string | null; api_base_url: string | null;
+  role_prompt: string | null;
   hierarchy_rank: number | null; hierarchy_title: string | null;
 };
 
@@ -1028,7 +1029,7 @@ export async function sendMessage(
     taskTarget = task;
     const members = who.space_id && relayedFor === null
       ? (await env.DB.prepare(
-        "SELECT id,name,ai_type,webhook_url,reply_mode,api_provider,api_model,api_key,role_prompt,hierarchy_rank,hierarchy_title" +
+        "SELECT id,name,ai_type,webhook_url,reply_mode,api_provider,api_model,api_key,api_base_url,role_prompt,hierarchy_rank,hierarchy_title" +
           " FROM participants WHERE room_id=? AND kind='assistant' AND revoked=0 AND id<>? ORDER BY created_at,rowid",
       ).bind(who.room_id, who.id).all<MemberRow>()).results
       : [];
@@ -1083,7 +1084,9 @@ export async function sendMessage(
         ].sort((a, b) => (a.rank ?? 99) - (b.rank ?? 99)),
       };
       agentTargets = members
-        .filter((member) => member.reply_mode !== "paused" && member.api_key && isApiProvider(member.api_provider))
+        // 커스텀 OpenAI 호환 엔드포인트는 API 키 없이도 부를 수 있다(키가 있을 때만 Bearer 를 붙인다).
+        .filter((member) => member.reply_mode !== "paused" && isApiProvider(member.api_provider) &&
+          (member.api_key || (member.api_provider === "openai" && member.api_base_url)))
         .filter((member) => who.kind === "human"
           ? isNotice || routed.has(member.id) || (targets.length === 0 && !isNotice && member.reply_mode === "all")
           : routed.has(member.id))
@@ -1092,7 +1095,8 @@ export async function sendMessage(
           name: member.name,
           provider: member.api_provider as ApiProvider,
           model: member.api_model,
-          sealedKey: member.api_key as string,
+          sealedKey: member.api_key,
+          baseUrl: member.api_base_url,
           rolePrompt: member.role_prompt,
           hierarchy: hierarchyPrompt(hierarchy, member.id),
         }));

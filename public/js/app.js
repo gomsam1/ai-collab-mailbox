@@ -1,7 +1,7 @@
 // AI 협업 우편함 v2 메인 앱 컨트롤러 (화면 1~9 라우팅 · 폴링 · 보안 수칙 통합)
 
-import { apiRequest, isAuthRefusal } from "./api.js?v=2.12.0";
-import { applyChatPreferences, notifyAssistantReply, openChatSettings, shouldSubmitMessage } from "./chat-settings.js?v=2.12.0";
+import { apiRequest, isAuthRefusal } from "./api.js?v=2.13.0";
+import { applyChatPreferences, notifyAssistantReply, openChatSettings, shouldSubmitMessage } from "./chat-settings.js?v=2.13.0";
 import {
   BRAND_NAME,
   HERO_TAGLINE,
@@ -16,7 +16,7 @@ import {
   errorMessage,
   kindMeta,
   validateMessageInput,
-} from "./constants.js?v=2.12.0";
+} from "./constants.js?v=2.13.0";
 import {
   buildAvatar,
   buildHeroIllustration,
@@ -34,7 +34,7 @@ import {
   isLongMessage,
   nowSeconds,
   refreshLiveCheckNodes,
-} from "./dom.js?v=2.12.0";
+} from "./dom.js?v=2.13.0";
 import {
   clearRoomKey,
   clearSpaceKey,
@@ -48,7 +48,7 @@ import {
   setRoomRemember,
   setSpaceKey,
   setSpaceRemember,
-} from "./keystore.js?v=2.12.0";
+} from "./keystore.js?v=2.13.0";
 import {
   createSheetManager,
   makeTwoStepButton,
@@ -60,12 +60,12 @@ import {
   openRoomCreateSheet,
   openRoomManageSheet,
   serverParticipantStatus,
-} from "./sheets.js?v=2.12.0&history=2&maintenance=1";
-import { PARTICIPANT_FILTERS, participantNotes, participantRole, participantRoleLabel } from "./participant-avatar.js?v=2.12.0";
-import { initTheme } from "./theme.js?v=2.12.0";
-import { createImagePicker, createImageViewer, formatImageBytes, postImage } from "./images.js?v=2.12.0";
+} from "./sheets.js?v=2.13.0&history=2&maintenance=1";
+import { PARTICIPANT_FILTERS, participantNotes, participantRole, participantRoleLabel } from "./participant-avatar.js?v=2.13.0";
+import { initTheme } from "./theme.js?v=2.13.0";
+import { createImagePicker, createImageViewer, formatImageBytes, postImage } from "./images.js?v=2.13.0";
 import { buildDashboardPage } from "./dashboard.js?v=3";
-import { MSG_FILTERS, filterMessages } from "./message-filter.js?v=2.12.0";
+import { MSG_FILTERS, filterMessages } from "./message-filter.js?v=2.13.0";
 
 initTheme();
 applyChatPreferences();

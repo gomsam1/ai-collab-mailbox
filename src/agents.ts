@@ -2,10 +2,25 @@
 // 키는 봉인된 값만 넘어오고, 이 모듈이 잠깐 풀어 호출에만 쓴다. 실패는 조용히 버린다(재시도 없음).
 
 import { openSecret } from "./secrets";
+import { safeChatCompletionsUrl } from "./api-endpoints";
 
 export type ApiProvider = "openai" | "gemini" | "claude";
 
+/** 화면·API 에서 고를 수 있는 제공자. `custom_openai` 는 OpenAI 호환 주소를 직접 넣는 선택이다. */
+export type ApiProviderChoice = ApiProvider | "custom_openai";
+
 export const API_PROVIDERS: ApiProvider[] = ["openai", "gemini", "claude"];
+
+export const CUSTOM_API_CHOICE = "custom_openai" as const;
+
+/**
+ * 화면·API 의 선택값을 저장 열(`api_provider`) 값으로 바꾼다.
+ * D1 에서는 CHECK 제약을 바꿀 수 없어 `custom_openai` 도 `openai` 로 저장하고,
+ * 커스텀 주소는 `api_base_url` 열이 있는지로 구분한다(둘이 함께 움직인다).
+ */
+export function storedProvider(choice: ApiProviderChoice): ApiProvider {
+  return choice === CUSTOM_API_CHOICE ? "openai" : choice;
+}
 
 export const DEFAULT_API_MODEL: Record<ApiProvider, string> = {
   openai: "gpt-4.1-mini",
@@ -23,7 +38,10 @@ export type AgentTarget = {
   name: string;
   provider: ApiProvider;
   model: string | null;
-  sealedKey: string;
+  /** 암호화된 키. 커스텀 엔드포인트는 키 없이도 부를 수 있어 null 일 수 있다. */
+  sealedKey: string | null;
+  /** 커스텀 OpenAI 호환 기본 주소(정규화 저장값). 없으면 제공사 공식 주소를 쓴다. */
+  baseUrl?: string | null;
   rolePrompt: string | null;
   /** 방의 최고권한 방장·위계 블록과 이 비서의 서열·직책(없으면 빈 문자열). */
   hierarchy?: string;
@@ -44,6 +62,10 @@ type AgentEnv = { DB: D1Database; SOURCE_HASH_KEY?: string };
 
 export function isApiProvider(value: unknown): value is ApiProvider {
   return typeof value === "string" && (API_PROVIDERS as string[]).includes(value);
+}
+
+export function isApiProviderChoice(value: unknown): value is ApiProviderChoice {
+  return typeof value === "string" && (value === CUSTOM_API_CHOICE || (API_PROVIDERS as string[]).includes(value));
 }
 
 const encoder = new TextEncoder();
@@ -114,14 +136,23 @@ async function postJson(url: string, headers: Record<string, string>, body: unkn
 export async function callProvider(call: {
   provider: ApiProvider;
   model: string | null;
-  apiKey: string;
+  apiKey: string | null;
+  /** 커스텀 OpenAI 호환 기본 주소. 있으면 provider 가 openai 일 때 이 주소로 부른다. */
+  baseUrl?: string | null;
   system: string;
   prompt: string;
 }): Promise<string | null> {
   const model = call.model?.trim() || DEFAULT_API_MODEL[call.provider];
+  // 커스텀 주소가 저장돼 있으면 그 주소만 쓴다(검증에 실패하면 공식 주소로 새지 않도록 호출하지 않는다).
+  const custom = call.provider === "openai" && call.baseUrl ? safeChatCompletionsUrl(call.baseUrl) : null;
+  if (call.provider === "openai" && call.baseUrl && !custom) return null;
   if (call.provider === "openai") {
-    const data = await postJson("https://api.openai.com/v1/chat/completions",
-      { authorization: `Bearer ${call.apiKey}` }, {
+    if (custom && !model) return null;
+    const headers: Record<string, string> = {};
+    // 커스텀 엔드포인트는 키가 없어도 된다. 키가 있을 때만 Bearer 를 붙인다.
+    if (call.apiKey) headers.authorization = `Bearer ${call.apiKey}`;
+    const data = await postJson(custom ?? "https://api.openai.com/v1/chat/completions",
+      headers, {
         model,
         messages: [
           { role: "system", content: call.system },
@@ -135,6 +166,7 @@ export async function callProvider(call: {
     return null;
   }
   if (call.provider === "gemini") {
+    if (!call.apiKey) return null;
     const data = await postJson(
       `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,
       { "x-goog-api-key": call.apiKey }, {
@@ -147,6 +179,7 @@ export async function callProvider(call: {
     return parts.map((part: any) => part?.text ?? "").join("");
   }
   if (call.provider === "claude") {
+    if (!call.apiKey) return null;
     const data = await postJson("https://api.anthropic.com/v1/messages",
       { "x-api-key": call.apiKey, "anthropic-version": "2023-06-01" }, {
         model,
@@ -175,8 +208,9 @@ async function recentHistory(env: AgentEnv, roomId: string): Promise<string[]> {
 
 async function runOne(env: AgentEnv, batch: AgentBatch, target: AgentTarget): Promise<void> {
   try {
-    const apiKey = await openSecret(env.SOURCE_HASH_KEY, target.sealedKey);
-    if (!apiKey) return;
+    const apiKey = target.sealedKey ? await openSecret(env.SOURCE_HASH_KEY, target.sealedKey) : null;
+    // 키가 없어도 되는 것은 커스텀 OpenAI 호환 엔드포인트뿐이다.
+    if (!apiKey && !(target.provider === "openai" && target.baseUrl)) return;
     // 답을 쓰기 직전에 연속 인계 깊이를 다시 본다(다른 비서 답이 먼저 들어왔을 수 있다).
     const prev = await env.DB.prepare("SELECT chain_depth,human_origin FROM messages WHERE room_id=? ORDER BY id DESC LIMIT 1")
       .bind(batch.roomId).first<{ chain_depth: number; human_origin: number }>();
@@ -187,6 +221,7 @@ async function runOne(env: AgentEnv, batch: AgentBatch, target: AgentTarget): Pr
       provider: target.provider,
       model: target.model,
       apiKey,
+      baseUrl: target.baseUrl ?? null,
       system: systemPrompt(batch, target),
       prompt: userPrompt(batch, history),
     }));
