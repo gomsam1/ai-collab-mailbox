@@ -34,9 +34,10 @@ import {
 import { cleanWebhookUrl, deliverWebhooks, type WebhookBatch, type WebhookTarget } from "./webhooks";
 import { isApiProvider, runAgentCalls, type AgentBatch, type AgentTarget, type ApiProvider } from "./agents";
 import {
-  decorateQuestionStates, hasRelay, questionContext, questionStates, RELAY_ROWS, relayTurns,
-  routeQuestion, safeExcerpt, type QuestionState, type QuestionTarget, type RelayTurn,
+  answeredQuestionStatement, AUTO_ANSWER_WINDOW, decorateQuestionStates, hasRelay, questionContext, questionStates,
+  RELAY_ROWS, relayTurns, routeQuestion, safeExcerpt, type QuestionState, type QuestionTarget, type RelayTurn,
 } from "./questions";
+export { answeredQuestionStatement, AUTO_ANSWER_WINDOW };
 import { HISTORY_PAGE, historyScan, historyTail, historyWindow, retentionCutoff, retentionGuard } from "./retention";
 import { maintain } from "./maintenance";
 import { decodeImageBase64, imageInputLimit, imageJsonLimit, inspectImage, readImageInput, type ImageData } from "./image-data";
@@ -896,35 +897,6 @@ function addressedTargets(to: string, members: MemberRow[], awake: Set<string>):
       out.push({ id: member.id, step: null, direct: true });
   }
   return out;
-}
-
-/** 답변 완료 자동 판정(2026-12-12 보완). 비서가 `reply_to` 없이 답을 올려도
- * (①) 본문이 가리킨 `#번호`가 이 참가자에게 열린 질문이면 그 질문을,
- * (②) `#번호`가 없으면 최근 24시간 안에 온 열린 질문 중 가장 최근 것을 완료로 기록한다.
- * 남의 질문과 앞 순서 답변을 기다리는 질문은 건드리지 않고, `reply_to`가 있으면 기존 트리거가 처리한다. */
-export const AUTO_ANSWER_WINDOW = 24 * 60 * 60;
-export function answeredQuestionStatement(
-  db: D1Database, who: Participant, digest: string, now: number, relayedFor: string | null, refs: number[],
-) {
-  const reply = "(SELECT id FROM messages WHERE room_id=?1 AND participant_id=?2 AND body_hash=?3 AND created_at=?4" +
-    " ORDER BY id DESC LIMIT 1)";
-  const guard = " WHERE reply_id IS NULL AND participant_id=COALESCE(?5,?2)" +
-    " AND EXISTS (SELECT 1 FROM messages WHERE room_id=?1 AND participant_id=?2 AND body_hash=?3 AND created_at=?4)" +
-    " AND NOT EXISTS (SELECT 1 FROM question_targets prior WHERE prior.question_id=question_targets.question_id" +
-      " AND prior.step<question_targets.step AND prior.reply_id IS NULL)";
-  // ① 본문이 가리킨 #번호는 적힌 순서대로 보고, 그중 이 참가자에게 열려 있는 질문만 고른다.
-  const explicit = refs.length
-    ? " AND question_id=(SELECT c.qid FROM (SELECT t.question_id AS qid,CAST(ids.key AS INTEGER) AS ord" +
-        " FROM json_each(?6) ids CROSS JOIN question_targets t ON t.question_id=CAST(ids.value AS INTEGER)" +
-        " WHERE t.participant_id=COALESCE(?5,?2) AND t.reply_id IS NULL" +
-        " AND EXISTS (SELECT 1 FROM messages q WHERE q.id=t.question_id AND q.room_id=?1 AND q.created_at<=?4)) c" +
-        " ORDER BY c.ord LIMIT 1)"
-    // ② #번호가 없을 때만, 최근 24시간 안의 열린 질문 중 가장 최근 것 하나.
-    : " AND question_id=(SELECT t.question_id FROM question_targets t JOIN messages q ON q.id=t.question_id" +
-        " WHERE t.participant_id=COALESCE(?5,?2) AND t.reply_id IS NULL" +
-        " AND q.room_id=?1 AND q.created_at>?6 AND q.created_at<=?4 ORDER BY t.question_id DESC LIMIT 1)";
-  return db.prepare("UPDATE question_targets SET reply_id=" + reply + ",preceding_reply_id=NULL" + guard + explicit)
-    .bind(who.room_id, who.id, digest, now, relayedFor, refs.length ? JSON.stringify(refs) : now - AUTO_ANSWER_WINDOW);
 }
 
 /** One D1 batch (a transaction): insert only if every rule holds, then consume the ticket only if the

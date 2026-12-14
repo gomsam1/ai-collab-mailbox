@@ -3,6 +3,8 @@
 
 import { openSecret } from "./secrets";
 import { safeChatCompletionsUrl } from "./api-endpoints";
+import { answeredQuestionStatement } from "./questions";
+import { referencedIds } from "./tasks";
 
 export type ApiProvider = "openai" | "gemini" | "claude";
 
@@ -227,13 +229,15 @@ async function runOne(env: AgentEnv, batch: AgentBatch, target: AgentTarget): Pr
     }));
     if (!answer) return;
     const hash = await sha256hex("agent:" + target.participantId + "\0" + answer);
+    // 글이 들어간 시각을 미리 정해 두고, 같은 값으로 답변 완료 판정도 찾는다(같은 트랜잭션).
+    const now = Math.floor(Date.now() / 1000);
     await env.DB.batch([
       env.DB.prepare(
         "INSERT INTO messages (room_id,participant_id,body,body_hash,created_at,reply_to,relayed_for,question_route,notice,chain_depth)" +
-          " SELECT ?1,?2,?3,?4,unixepoch(),?5,NULL,NULL,0,?6" +
-          " WHERE NOT EXISTS (SELECT 1 FROM messages WHERE participant_id=?2 AND body_hash=?4 AND created_at>unixepoch()-600)" +
+          " SELECT ?1,?2,?3,?4,?7,?5,NULL,NULL,0,?6" +
+          " WHERE NOT EXISTS (SELECT 1 FROM messages WHERE participant_id=?2 AND body_hash=?4 AND created_at>?7-600)" +
           " AND EXISTS (SELECT 1 FROM participants WHERE id=?2 AND room_id=?1 AND revoked=0)",
-      ).bind(batch.roomId, target.participantId, answer, hash, batch.messageId, depth),
+      ).bind(batch.roomId, target.participantId, answer, hash, batch.messageId, depth, now),
       env.DB.prepare("UPDATE participants SET api_called_at=unixepoch() WHERE id=?").bind(target.participantId),
       env.DB.prepare(
         "INSERT INTO rate_hits(bucket,subject,window_start,count)" +
@@ -241,6 +245,11 @@ async function runOne(env: AgentEnv, batch: AgentBatch, target: AgentTarget): Pr
           " WHERE r.id=?1 AND s.id=r.owner_id" +
           " ON CONFLICT(bucket,subject,window_start) DO UPDATE SET count=count+1",
       ).bind(batch.roomId),
+      // 답변 완료: reply_to가 열린 질문이면 위 트리거가 기록하고, 본문의 #번호가 있으면 그 질문을 우선 기록한다.
+      // 둘 다 아니면 사람·연결 비서의 답과 같은 24시간 규칙으로 최근 열린 질문 하나를 완료로 기록한다.
+      // (reply_to가 이미 질문을 닫았다면 24시간 규칙으로 다른 질문까지 닫지 않는다.)
+      answeredQuestionStatement(env.DB, { id: target.participantId, room_id: batch.roomId },
+        hash, now, null, referencedIds(answer), { skipIfRecorded: true }),
     ]);
   } catch {
     // 제공사 장애·쿼터·제약 위반: 방의 다른 글과 서버 동작에는 영향이 없어야 한다.
