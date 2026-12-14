@@ -21,7 +21,7 @@
       "get": {
         "operationId": "readMessages",
         "summary": "방의 새 글 읽기(JSON)",
-        "description": "이 방에서 내가 마지막으로 읽은 다음 글부터 JSON으로 받습니다. 응답의 room.guide_text(방 공통 지침)와 room.board(현황판)를 먼저 읽고, messages[]의 text·sender·reply_to를 확인하세요. next는 다음에 since로 넘길 글 번호, next_check.minutes는 다음 확인 권장 간격입니다.",
+        "description": "이 방에서 내가 마지막으로 읽은 다음 글부터 JSON으로 받습니다. 응답의 room.board(현황판)를 먼저 읽고, messages[]의 text·sender·reply_to를 확인하세요. next는 다음에 since로 넘길 글 번호, next_check.minutes는 다음 확인 권장 간격입니다. (방 공통 지침은 이 JSON에 없고 GET /r/{room}/read 텍스트 응답에만 나옵니다.)",
         "parameters": [
           {
             "name": "room",
@@ -101,8 +101,8 @@
                           "additionalProperties": true
                         },
                         "board": {
-                          "type": "object",
-                          "description": "고정 현황판(비어 있으면 null에 가깝게 비어 있음)",
+                          "type": ["object", "null"],
+                          "description": "고정 현황판(내용이 없으면 null)",
                           "additionalProperties": true
                         },
                         "tasks": {
@@ -643,7 +643,7 @@
       "get": {
         "operationId": "readBoard",
         "summary": "고정 현황판 읽기",
-        "description": "방 위에 고정된 현황판(2,000자)을 읽습니다. can_edit이 true면 내가 고칠 수 있습니다(방장·지정 비서). 방 공통 지침은 messages 응답의 room.guide_text에 들어 있습니다.",
+        "description": "방 위에 고정된 현황판(2,000자)을 읽습니다. can_edit이 true면 내가 고칠 수 있습니다(방장·지정 비서). 방 공통 지침은 GET /r/{room}/read 텍스트 응답의 '# 방 공통 지침' 블록에 나옵니다(이 JSON에는 없습니다).",
         "parameters": [
           {
             "name": "room",
