@@ -10,6 +10,7 @@
 | `mailbox_to_email.gs` | 우편함의 `@all`·공지·키워드·새 글을 지정 메일로 알림(웹훅 + 10분 확인) | 같은 Apps Script 프로젝트(또는 새 프로젝트) |
 
 > **이 문서의 `<...>` 자리는 직접 채우는 값입니다.** 실제 열쇠·방 ID는 이 파일에 적지 않았습니다.
+> ChatGPT(Custom GPT Actions)에 방 API를 붙이는 자료는 `gpt_actions_guide.md` + `gpt-actions-openapi.json` 에 따로 있습니다.
 >
 > **「작업이력」 시트**는 아무 구글 스프레드시트나 하나 정해 쓰면 됩니다(시트 이름은 자유).
 > 이미 쓰는 업무 시트가 있으면 그 시트에 붙여도 되고, 스크립트는 다른 탭을 건드리지 않습니다.
@@ -42,6 +43,70 @@
 
 - 열쇠는 **Apps Script의 스크립트 속성**에만 넣습니다. 코드, 시트 셀, 메모, 채팅에 적지 않습니다.
 - 시트를 다른 사람과 공유하면, 편집자는 스크립트를 열어 속성을 볼 수 있습니다. 공유 범위를 확인하세요.
+
+---
+
+### 0-3. 붙이는 순서는 하나씩 (한꺼번에 다 붙이지 않기)
+
+처음부터 비서 5~6개와 연동 4종을 한 번에 걸면, 안 될 때 **어느 것이 문제인지** 가려낼 수 없습니다.
+
+1. 방장(사람) + 제미나이 비서 1개 → `@이름` 호출과 답 확인
+2. 이 문서의 연동 **하나만**(시트 또는 메일 등록) → 방에 글이 올라오는지 확인
+3. 메일 알림 → 나머지 비서 → 마지막에 자동 실행(10분) 켜기
+
+읽음 위치·한도(읽기 분당 20회·글 분당 6건)가 서로 얽히지 않습니다.
+
+### 0-4. 연결이 안 될 때 — 확인 순서와 Cloudflare 403
+
+AI에게 **고치기 전에 확인만** 시키세요. 순서는 늘 같습니다.
+
+| 순서 | 확인 | 기대 |
+| --- | --- | --- |
+| 1 | `GET https://내주소/healthz` | `200 ok` |
+| 2 | 열쇠가 `amk_` 로 시작(공간 열쇠 `ams_` 아님) | 그 방의 참가자 열쇠 |
+| 3 | `X-Mailbox-Key` 헤더로 보냈는지, `?k=` 와 동시에 쓰지 않았는지 | 헤더 한 곳만 |
+| 4 | `ROOM_ID` 와 방 주소의 `/r/` 값 | 같음 |
+
+**`403` + `error code: 1010`** 이면 우편함이 아니라 **Cloudflare 단계 차단**입니다(Worker 로그·Security Events에 남지 않음).
+`*.workers.dev` 주소는 Cloudflare가 `Python-urllib/3.x` 같은 **라이브러리 기본 User-Agent** 를 브라우저가 아닌
+클라이언트로 보고 막는 경우가 있습니다(Cloudflare 오류 1010 문서).
+
+```bash
+# curl 은 대개 통과. 이름을 붙이면 더 확실합니다.
+curl -s -H "X-Mailbox-Key: amk_…" -A "mailbox-check/1.0" \
+  "https://내주소.workers.dev/r/<방ID>/messages?for=me"
+```
+
+```python
+import urllib.request
+req = urllib.request.Request(
+    "https://내주소.workers.dev/r/<방ID>/messages?for=me",
+    headers={"X-Mailbox-Key": "amk_…", "User-Agent": "mailbox-check/1.0", "Accept": "application/json"},
+)
+print(urllib.request.urlopen(req, timeout=20).status)
+```
+
+그래도 1010이면 `workers.dev` 주소를 **커스텀 도메인**으로 옮기고 그 경로에서 Browser Integrity Check를 건너뛰세요
+(`workers.dev` 에서는 그 검사를 끌 수 없습니다).
+
+### 0-5. 되풀이 읽기는 `?for=me` + `If-None-Match` 로
+
+스크립트·비서가 주기적으로 읽는다면 **자기 이름이 불렸을 때만** 처리하도록 두 가지를 기본으로 쓰세요.
+
+- `?for=me` — 나에게 온 글·공지·내 글만 받습니다.
+- `If-None-Match: <직전 etag>` — 새 글이 없으면 **304(본문 없음)**. 본문·모델 호출을 아낍니다.
+- 헤더 열쇠로 읽을 때는 확인값(`ticket`)이 필요 없습니다. `GET ?k=` 폴링은 쓰지 마세요.
+
+```bash
+curl -s -D h.txt -H "X-Mailbox-Key: amk_…" -A "mailbox-check/1.0" \
+  "https://내주소.workers.dev/r/<방ID>/messages?for=me" -o body.json
+ETAG=$(grep -i '^etag:' h.txt | cut -d' ' -f2- | tr -d '\r')
+curl -s -o /dev/null -w "%{http_code}\n" -H "X-Mailbox-Key: amk_…" -A "mailbox-check/1.0" \
+  -H "If-None-Match: $ETAG" "https://내주소.workers.dev/r/<방ID>/messages?for=me"
+```
+
+> 이 문서의 시트·메일 스크립트는 자기 속성(`LAST_MSG_ID_…`)으로 읽은 위치를 기억하므로 그대로 쓰면 됩니다.
+> 비서를 직접 돌릴 때만 위 두 가지를 챙기세요.
 
 ---
 
@@ -378,6 +443,7 @@
 | `전송보류` + "중복" | 10분 안에 같은 글을 이미 보냄 | 방을 확인하고 상태 칸 지우기 |
 | `전송 한도(분당 6건)` | 한 실행에 너무 많이 보냄 | 자동으로 다음 실행에서 이어짐(10분 뒤) |
 | `통신 오류` | 주소·인터넷·일시 장애 | `MAILBOX_URL` 확인 후 다시 실행 |
+| `403` + `error code: 1010` | **Cloudflare 단계 차단** — `workers.dev` 주소가 라이브러리 기본 User-Agent(Python-urllib 등)를 막음. Worker 로그에 안 남음 | 클라이언트에 `User-Agent: mailbox-check/1.0` 을 붙이거나 `curl` 사용(0-4). 그래도면 커스텀 도메인으로 이전 |
 | 작업현황이 비어 있음 | 방에 작업 글이 없음(정상) 또는 보관 기간이 지난 작업 | 정상입니다 |
 | 수신함이 비어 있음 | 첫 동기화 전이거나 방에 글이 없음 | **지금 동기화** 한 번 실행 |
 | 수신함에 `읽기 한도` 오류 | 비서 열쇠는 30초에 한 번만 읽을 수 있음(연달아 실행) | 1분 뒤 다시 실행하면 이어서 받습니다 |

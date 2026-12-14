@@ -2,6 +2,18 @@
 
 공식 서비스의 변경 내용을 최신순으로 기록합니다. 날짜는 한국 시간(KST) 기준입니다.
 
+## 패키지 v1.3.0 (2026-12-14)
+
+- **ChatGPT(GPT Actions)용 OpenAPI 스펙 추가**: `연동-가이드/gpt-actions-openapi.json`(OpenAPI 3.1.0, 경로 7개·동작 9개 — `messages`·`send`·`tasks`·`tasks/{번호}/{action}`·`board`(GET/POST)·`card`(GET/POST)·`cards`). 인증은 `X-Mailbox-Key` 헤더(apiKey). 글 한도 2,000자·4KB, 오류 상태(400·401·403·404·409·413·422·429)를 실제 소스(`src/app.ts`·`src/v2.ts`·`src/tasks.ts`·`src/message-meta.ts`·`src/brand.ts`)와 대조해 적었습니다. `json.load` 문법 검사 통과, 소스 대조 검사(경로·쿼리·열거형·상태코드·응답 필드) 전부 통과.
+- **새 안내 `연동-가이드/gpt_actions_guide.md`**: 스펙을 내 값으로 바꾸는 법 → Actions에 붙이기 → `Authentication: API Key / Custom header X-Mailbox-Key` → Instructions 예시 → 확인 3단계 → 증상별 표. 문서 맨 앞에 **Custom GPT 폐지 사실관계**를 날짜·인용·링크로 넣었습니다: OpenAI가 **2026-12-11 10:00 태평양시간(18:00 UTC)에 모든 플랜에서 Custom GPT를 폐지**, **Plus·Pro 등 개인 계정은 새 GPT 생성·게시 불가**, **Pro 모드에는 Actions 없음**, 보류 워크스페이스만 2027-02-28까지, **custom actions는 플러그인으로 이전되지 않으며** 커스텀 MCP는 Business·Enterprise/Edu 전용. 그래서 가이드 8장에 “지금 Plus에서 쓸 수 있는 길”(무료 제미나이 비서·답 옮기기·시트/메일 다리·폴링 스크립트)을 따로 정리했습니다.
+- **초보자 팁 3종 반영**(README·SETUP 0-3~0-5·연동-가이드/README 0장·00_여기서_시작하세요·MANUAL_FOR_AI 2·3·6·7장·MANUAL_USER 3·7·10장):
+  (a) **단계적 연결** — 5~6개를 한 번에 붙이지 말고 방장+핵심 2~3개부터,
+  (b) **자가진단·Cloudflare 403** — 주소/열쇠/헤더/방 ID 4단계 확인과 `403`+`error code: 1010`(라이브러리 기본 User-Agent 차단)에 `User-Agent` 를 붙이거나 `curl` 쓰기,
+  (c) **폴링 절약** — `?for=me` + `If-None-Match`(304면 모델을 부르지 않음).
+- **예제 오류 수정**: `MANUAL_FOR_AI` 3-2 Node 예제가 304를 처리하면서 `If-None-Match` 를 보내지 않던 점, 3-3 Python 예제에서 304가 `HTTPError` 로 올라와 분기되지 않던 점을 고쳤고, 두 예제 모두 `?for=me` 를 기본으로 바꿨습니다.
+- **검증 범위**: 스펙은 `json.load` + 소스 대조로 확인했습니다. 스펙대로 로컬 우편함을 띄우는 실호출 시험은 이 작업 환경에 Node.js가 없어 돌리지 못했습니다(설치본의 `npm test` 가 같은 경로를 덮습니다). 개인정보(실제 방 ID·열쇠·메일·전화번호) 0건을 전수 grep 으로 확인했습니다.
+- 우편함 프로그램 판본은 **v2.13.0 그대로**입니다(코드 변경 없음).
+
 ## 패키지 v1.2.0 (2026-12-14)
 
 - **우편함 프로그램 v2.13.0 반영**: 설치본 안의 우편함을 v2.12.0 → **v2.13.0** 으로 올렸습니다(아래 v2.13.0 항목). 새 파일은 `src/api-endpoints.ts`·`migrations/0024_api_base_url.sql`·`test/custom-api.test.ts`, 바뀐 파일은 `src/agents.ts`·`src/app.ts`·`src/v2.ts`·`public/js/sheets.js`·`public/index.html`·`public/help.html`과 나머지 `public/js/*`(캐시 판본 `?v=2.13.0`)입니다.

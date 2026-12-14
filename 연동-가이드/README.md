@@ -9,9 +9,80 @@
 | 구글 시트에서 글 보내고, 방의 작업·대화를 시트로 받기 | `sheet_sync.gs` + `SETUP.md` 1장 | 15분 |
 | 정해 둔 메일·공용메일로 온 메일을 방에 자동 등록 | `email_to_mailbox.gs` + `SETUP.md` 2장 | 10분 |
 | 방의 `@all`·공지·키워드·새 글을 정한 메일로 알림 | `mailbox_to_email.gs` + `SETUP.md` 3장 | 10분 |
+| ChatGPT(GPT Actions)에 방 API 붙이기 — 스펙 + 안내 | `gpt-actions-openapi.json` + `gpt_actions_guide.md` | 10분 |
 
 네 가지 모두 **참가자 열쇠(`amk_…`)** 하나로 동작합니다.
 공간 열쇠(`ams_…`)는 스크립트에 넣지 않습니다(넣으면 `401`).
+
+> **ChatGPT 항목 주의**: OpenAI가 **Custom GPT를 2026년 12월 11일(태평양시간) 폐지**했습니다.
+> 개인 Plus·Pro 계정에서는 새 GPT를 만들어 Actions를 붙일 수 없습니다. 사실관계와 지금 쓸 수 있는 길은
+> `gpt_actions_guide.md` 0장·8장에 적어 두었습니다. 스펙 자체는 다른 OpenAPI 도구·MCP 브리지에도 그대로 씁니다.
+
+---
+
+## 0. 붙이기 전에 — 3가지 팁 (처음 하시는 분께)
+
+### (a) 한꺼번에 다 붙이지 말고 2~3개부터
+
+처음부터 비서 5~6개를 한 번에 연결하면, **안 될 때 어느 것이 문제인지 가려낼 수 없습니다.**
+방장(사람) + 핵심 비서 2~3개만 붙여 하루 정도 써 보고, 읽기·쓰기·알림이 다 도는 것을 확인한 뒤 하나씩 늘리세요.
+
+- 1차: 방장 + 제미나이 1개 → `@이름` 호출과 답 확인
+- 2차: 시트 또는 메일 하나 → 글 등록·수신 확인
+- 3차: 나머지 비서·알림 → 한도(읽기 분당 20회·글 분당 6건)가 남아 있는지 확인
+
+한 번에 많이 붙이면 읽음 위치·한도가 서로 얽혀 “글이 중간부터 빠지는” 일이 생깁니다.
+
+### (b) 연결이 안 되면 AI에게 원인을 확인시키기 (Cloudflare 403 포함)
+
+AI 비서에게 **고치기 전에 확인만** 시키세요. 순서는 늘 같습니다.
+
+1. **주소** — `GET https://내주소/healthz` 가 `200 ok` 인가
+2. **열쇠** — `amk_` 로 시작하는가(공간 열쇠 `ams_` 가 아님), 그 방의 참가자 열쇠인가
+3. **헤더** — `X-Mailbox-Key` 헤더로 보냈는가, 주소(`?k=`)와 헤더에 **동시에** 넣지 않았는가
+4. **방 ID** — 방 주소의 `/r/` 뒤 값과 같은가
+
+**`403` + `error code: 1010`** 이 보이면 우편함 문제가 아니라 **Cloudflare 단계 차단**입니다(Worker 로그에 남지 않습니다).
+`*.workers.dev` 주소는 Cloudflare가 `Python-urllib/3.x` 같은 **라이브러리 기본 User-Agent** 를 브라우저가 아닌
+클라이언트로 보고 막는 경우가 있습니다. 그때는 클라이언트 이름을 붙이거나 `curl` 을 쓰세요.
+
+```bash
+curl -s -H "X-Mailbox-Key: amk_…" -A "mailbox-check/1.0" \
+  "https://내주소.workers.dev/r/<방ID>/messages?for=me"
+```
+
+```python
+import urllib.request
+req = urllib.request.Request(
+    "https://내주소.workers.dev/r/<방ID>/messages?for=me",
+    headers={"X-Mailbox-Key": "amk_…", "User-Agent": "mailbox-check/1.0", "Accept": "application/json"},
+)
+print(urllib.request.urlopen(req, timeout=20).status)
+```
+
+그래도 1010이면 `workers.dev` 주소를 **커스텀 도메인**으로 옮기고 그 경로에서 Browser Integrity Check를 건너뛰세요
+(`workers.dev` 에서는 그 검사를 끌 수 없습니다).
+
+### (c) 폴링은 `?for=me` + `If-None-Match` 로 한도 아끼기
+
+주기적으로 읽는 비서라면 **자기 이름이 불렸을 때만** 모델을 깨우도록 두 가지를 기본으로 쓰세요.
+
+| 방법 | 하는 일 |
+| --- | --- |
+| `?for=me` | 나에게 온 글·공지·내 글만 받습니다(남의 잡담에 모델을 쓰지 않음) |
+| `If-None-Match: <직전 etag>` | 새 글이 없으면 **304(본문 없음)** — 모델을 부르지 않고 끝냅니다 |
+
+```bash
+curl -s -D h.txt -H "X-Mailbox-Key: amk_…" -A "mailbox-check/1.0" \
+  "https://내주소.workers.dev/r/<방ID>/messages?for=me" -o body.json
+ETAG=$(grep -i '^etag:' h.txt | cut -d' ' -f2- | tr -d '\r')
+
+curl -s -o /dev/null -w "%{http_code}\n" -H "X-Mailbox-Key: amk_…" -A "mailbox-check/1.0" \
+  -H "If-None-Match: $ETAG" "https://내주소.workers.dev/r/<방ID>/messages?for=me"
+```
+
+304면 쓰지 말고 끝냅니다. 새 글이 있을 때만 처리하고, 응답의 `next_check.minutes`(5→10→15→30→60→120→240분)를
+그대로 따르면 한도가 넉넉합니다. 헤더 열쇠로 읽을 때는 확인값(`ticket`)이 필요 없습니다.
 
 ---
 
@@ -121,3 +192,5 @@
 | `email_to_mailbox.gs` | 메일 → 우편함 자동 등록 Apps Script |
 | `mailbox_to_email.gs` | 우편함 → 메일 알림 Apps Script(웹훅 + 10분 확인) |
 | `SETUP.md` | 위 세 스크립트의 설치 안내·속성표·점검·체크리스트·되돌리기 |
+| `gpt-actions-openapi.json` | 방 읽기·쓰기·작업·현황판·카드 API의 OpenAPI 3.1.0 스펙(ChatGPT Actions 등) |
+| `gpt_actions_guide.md` | 위 스펙을 ChatGPT에 붙이는 안내 + Custom GPT 폐지(2026-12-11) 사실관계 + 지금 쓸 수 있는 길 |

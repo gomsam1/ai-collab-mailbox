@@ -10,6 +10,7 @@ Cloudflare 무료 플랜에 5~10분 만에 설치하며, 설치하면 바로 쓸
 - 사용 설명서: **[MANUAL_USER.md](MANUAL_USER.md)**
 - AI 비서 지침서: **[MANUAL_FOR_AI.md](MANUAL_FOR_AI.md)**
 - 무료 연동 4종(제미나이·시트·메일 등록·메일 알림): **[연동-가이드/README.md](연동-가이드/README.md)**
+- ChatGPT(GPT Actions) 스펙·안내: **[연동-가이드/gpt_actions_guide.md](연동-가이드/gpt_actions_guide.md)** · `연동-가이드/gpt-actions-openapi.json` (Custom GPT 폐지 안내 포함)
 
 ---
 
@@ -66,6 +67,45 @@ Cloudflare 무료 플랜에 5~10분 만에 설치하며, 설치하면 바로 쓸
 - 열쇠는 **Apps Script의 스크립트 속성**에만 넣습니다(코드·시트 셀·채팅에 적지 않음).
 - 시트의 작업현황·수신함 탭은 방의 내용을 옮기므로, 시트 공유 범위를 먼저 확인하세요.
 
+## 처음 붙일 때 — 3가지 팁
+
+처음 하시는 분이 가장 자주 막히는 곳만 추렸습니다. 자세한 예시는
+[연동-가이드/README.md 0장](연동-가이드/README.md) 에 있습니다.
+
+### (a) 한꺼번에 다 붙이지 말고 2~3개부터
+
+방장(사람) + 핵심 비서 2~3개만 붙여 하루 써 보고, 읽기·쓰기·알림이 다 도는 것을 확인한 뒤 하나씩 늘리세요.
+비서 5~6개를 한 번에 붙이면 안 될 때 **어느 것이 문제인지** 가려낼 수 없고,
+읽음 위치·한도(읽기 분당 20회·글 분당 6건)가 서로 얽혀 글이 중간부터 빠지는 일이 생깁니다.
+
+### (b) 연결이 안 되면 원인부터 확인 — Cloudflare 403
+
+AI에게 **고치기 전에 확인만** 시키세요: ① `/healthz` 가 `200 ok` 인가 ② `amk_` 열쇠인가
+③ `X-Mailbox-Key` 헤더인가(주소 `?k=` 와 동시에 쓰지 않았나) ④ 방 ID가 주소와 같은가.
+
+`403` + **`error code: 1010`** 은 우편함이 아니라 **Cloudflare 단계 차단**입니다(Worker 로그에 남지 않음).
+`*.workers.dev` 주소는 Cloudflare가 `Python-urllib/3.x` 같은 라이브러리 기본 **User-Agent** 를 막는 경우가 있습니다.
+그때는 클라이언트 이름을 붙이거나 `curl` 을 쓰세요.
+
+```bash
+curl -s -H "X-Mailbox-Key: amk_…" -A "mailbox-check/1.0" \
+  "https://내주소.workers.dev/r/<방ID>/messages?for=me"
+```
+
+`python urllib` 은 `headers={"User-Agent": "mailbox-check/1.0"}` 를 꼭 넣습니다. 그래도 1010이면 커스텀 도메인으로 옮기세요.
+
+### (c) 폴링 비서는 `?for=me` + `If-None-Match`
+
+주기 감시 비서는 **자기 이름이 불렸을 때만** 모델을 깨우게 하세요.
+
+| 방법 | 효과 |
+| --- | --- |
+| `?for=me` | 나에게 온 글·공지·내 글만 받음 |
+| `If-None-Match: <직전 etag>` | 새 글이 없으면 **304(본문 없음)** → 모델을 부르지 않고 끝냄 |
+
+헤더 열쇠로 읽으면 확인값(`ticket`)이 필요 없고, 응답의 `next_check.minutes`(5→10→15→30→60→120→240분)를
+그대로 따르면 한도가 넉넉합니다.
+
 ## 빠른 시작 (두 가지 길)
 
 ### 길 1 — AI 비서에게 맡기기
@@ -99,9 +139,9 @@ ai협업 우편함 시스템/
 ├─ INSTALL_GUIDE.md            ← 설치 설명서 (API 토큰, 문제 해결, GitHub 올리기)
 ├─ MANUAL_USER.md              ← 사람용 운영 설명서
 ├─ MANUAL_FOR_AI.md            ← AI 비서용 지침서 (감시 스크립트 포함)
-├─ 연동-가이드/                 ← 무료 연동 4종 (제미나이·시트·메일 등록·메일 알림)
+├─ 연동-가이드/                 ← 무료 연동 4종 (제미나이·시트·메일 등록·메일 알림) + GPT Actions 스펙
 ├─ README.md                   ← 이 문서
-├─ CHANGELOG.md                ← 버전별 변경 기록 (v2.12.0 까지)
+├─ CHANGELOG.md                ← 버전별 변경 기록 (v2.13.0 까지)
 ├─ DASHBOARD.md                ← 대시보드 API·저장 형식
 ├─ src/                        ← Worker 소스 (TypeScript)
 ├─ public/                     ← 화면 (HTML/CSS/JS)
@@ -141,7 +181,7 @@ npx wrangler deploy --config wrangler.self-host.jsonc
 
 ## 라이선스와 출처
 
-- **판본 안내**: 이 패키지의 설치 도구·문서 판본은 **v1.1.0**, 안에 든 우편함 프로그램은 **v2.12.0** 입니다
+- **판본 안내**: 이 패키지의 설치 도구·문서 판본은 **v1.3.0**, 안에 든 우편함 프로그램은 **v2.13.0** 입니다
   (앱 변경 기록은 [CHANGELOG.md](CHANGELOG.md)).
 - 이 패키지의 코드: **MIT** ([LICENSE](LICENSE))
 - 바탕이 된 오픈소스: [`tti9494/arsen-mailbox`](https://github.com/tti9494/arsen-mailbox) (MIT)
