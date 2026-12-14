@@ -52,6 +52,7 @@ import { parseApiBaseUrl } from "./api-endpoints";
 import { baseHierarchy, HIERARCHY_RULES_MAX, HIERARCHY_TITLE_MAX, loadHierarchy, type RoomHierarchy } from "./hierarchy";
 import { boardFromRoom, canManageRoom, BOARD_HISTORY_PAGE } from "./board";
 import { sealSecret } from "./secrets";
+import { hashSignalToken, newSignalToken } from "./signal";
 import { isExpired, statusOf } from "./message-meta";
 import { cleanLeaseHours, leaseHoursOf, messageTask, taskActionOf, TaskConflict } from "./tasks";
 import { listTasks, taskCommand, taskConflictResponse } from "./app";
@@ -1086,6 +1087,32 @@ export async function api(request: Request, env: Env, url: URL, ctx?: ExecutionC
     };
     const hierarchy = await loadHierarchy(db, saved, room);
     return json({ saved: true, hierarchy });
+  }
+  if (part === "signal") {
+    // 공개 신호 주소: 방 주인(공간 열쇠)만 발급·교체한다. 원문은 저장하지 않으므로 교체 응답에서만 한 번 보이고,
+    // 평소에는 발급 여부와 발급 시각만 알려 준다(목록·방 정보 어디에도 토큰이 나가지 않는다).
+    if (!tail.length) {
+      if (method !== "GET") throw new Refused("not_found");
+      const rows = (await db.batch<{ signal_created_at: number | null }>([
+        ...guards,
+        db.prepare("SELECT signal_created_at FROM rooms WHERE id=?").bind(room),
+      ])).at(-1)!.results;
+      const createdAt = rows[0]?.signal_created_at ?? null;
+      return json({ enabled: createdAt !== null, created_at: createdAt });
+    }
+    if (tail.length === 1 && tail[0] === "rotate") {
+      if (method !== "POST") throw new Refused("not_found");
+      const token = newSignalToken();
+      const saved = await db.batch<{ signal_created_at: number }>([
+        ...guards,
+        db.prepare("UPDATE rooms SET signal_token_hash=?,signal_created_at=unixepoch() WHERE id=? RETURNING signal_created_at")
+          .bind(await hashSignalToken(token), room),
+      ]);
+      const createdAt = saved.at(-1)!.results[0]?.signal_created_at ?? nowSeconds();
+      const base = (env.PUBLIC_BASE_URL || url.origin).replace(/\/$/, "");
+      return json({ signal_url: `${base}/signal/${token}`, created_at: createdAt });
+    }
+    throw new Refused("not_found");
   }
   if (part === "participants") return members(env, url, space, room, guards, tail, method, body);
   if (part === "notice" && !tail.length) {

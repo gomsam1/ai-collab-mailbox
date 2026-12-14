@@ -1,5 +1,5 @@
-import { createImagePicker } from "./images.js?v=2.13.0";
-import { assistantDefault } from "./assistant-defaults.js?v=2.13.0";
+import { createImagePicker } from "./images.js?v=2.14.0";
+import { assistantDefault } from "./assistant-defaults.js?v=2.14.0";
 // 시트·모달 화면 모음 (화면 6 참가자 넣기, 화면 7 참가자 상세·재발급, 답 옮기기, 새 방·방 수정)
 // - 보안 수칙 4: 참가자 추가 창과 재발급 창을 열 때마다 전달 방식을 기본값 '헤더(header)'로 초기화
 // - 보안 수칙 6: 연결 상태(created / connected / last_seen)는 추측하지 않고 서버가 준 status 값만 표시
@@ -16,8 +16,8 @@ import {
   validateIntervalMinutesInput,
   validateMessageInput,
   validateNameInput,
-} from "./constants.js?v=2.13.0";
-import { AVATAR_PRESETS, PARTICIPANT_FILTERS, avatarThumbnail, participantNotes, participantRole, participantRoleLabel } from "./participant-avatar.js?v=2.13.0";
+} from "./constants.js?v=2.14.0";
+import { AVATAR_PRESETS, PARTICIPANT_FILTERS, avatarThumbnail, participantNotes, participantRole, participantRoleLabel } from "./participant-avatar.js?v=2.14.0";
 import {
   appendNodes,
   buildAvatar,
@@ -30,8 +30,8 @@ import {
   formatAgo,
   icon,
   resolveLastCheckedSeconds,
-} from "./dom.js?v=2.13.0";
-import { getKindUsageCounts, recordKindUsage } from "./keystore.js?v=2.13.0";
+} from "./dom.js?v=2.14.0";
+import { getKindUsageCounts, recordKindUsage } from "./keystore.js?v=2.14.0";
 
 /** 서버가 돌려준 status 값만으로 3단계 표시 정보를 만든다(클라이언트 추측 금지) */
 export function serverParticipantStatus(p) {
@@ -1777,10 +1777,15 @@ export function openRoomCreateSheet(sheets, { trigger, onCreateRoom }) {
   });
 }
 
-export function openRoomManageSheet(sheets, { room, trigger, onRenameRoom, onDeleteRoom }) {
+export function openRoomManageSheet(sheets, { room, trigger, onRenameRoom, onDeleteRoom, loadSignal, rotateSignal }) {
+  // 발급·교체로 받은 주소는 이 창이 열려 있는 동안만 메모리에 둔다(닫으면 파기).
+  let signalUrl = "";
   sheets.openSheet({
     title: "방 설정",
     trigger,
+    onDispose: () => {
+      signalUrl = "";
+    },
     buildBody: (bodyBox, closeSheet) => {
       const input = el("input", {
         id: "edit-room-name",
@@ -1839,7 +1844,124 @@ export function openRoomManageSheet(sheets, { room, trigger, onRenameRoom, onDel
         },
       );
 
-      bodyBox.append(renameForm, delBtn, el("p", { className: "field-hint",
+      // ---- 공개 신호 주소: 로그인 없이 마지막 글 번호·시각만 열리는 주소(발급·교체) ----
+      const signalStatus = el("p", { className: "field-hint", role: "status", "aria-live": "polite",
+        text: "상태를 확인하는 중입니다." });
+      const signalOutput = el("div", { className: "doc-list", hidden: true });
+      const signalCopyStatus = el("p", { className: "field-hint", role: "status", "aria-live": "polite" });
+      const signalBtn = el("button", { type: "button", className: "btn btn-block", text: "공개 신호 주소 발급" });
+      let signalEnabled = null;
+      let signalCreatedAt = null;
+      let signalArmed = null;
+
+      const signalLabel = () => (signalEnabled ? "주소 교체" : "공개 신호 주소 발급");
+      const stamp = (epoch) => {
+        if (!epoch) return "";
+        try {
+          return new Date(epoch * 1000).toLocaleString("ko-KR", { dateStyle: "medium", timeStyle: "short" });
+        } catch {
+          return "";
+        }
+      };
+      const disarmSignal = () => {
+        if (signalArmed !== null) {
+          window.clearTimeout(signalArmed);
+          signalArmed = null;
+        }
+        signalBtn.classList.remove("btn-danger");
+        signalBtn.textContent = signalLabel();
+      };
+      // 주소는 발급·교체 직후에만 화면에 보인다. 창을 닫으면 다시 볼 수 없다.
+      const renderSignalUrl = () => {
+        signalOutput.hidden = !signalUrl;
+        clearNode(signalOutput);
+        if (!signalUrl) return;
+        const copyBtn = el(
+          "button",
+          {
+            type: "button",
+            className: "btn btn-primary btn-block",
+            onClick: async () => {
+              try {
+                await navigator.clipboard.writeText(signalUrl);
+                signalCopyStatus.textContent = "클립보드에 복사했습니다. 주소를 쓸 비서에게만 전달하세요.";
+              } catch {
+                signalCopyStatus.textContent = "자동 복사가 제한되었습니다. 위 주소를 길게 눌러 직접 복사하세요.";
+              }
+            },
+          },
+          icon("copy"),
+          "공개 신호 주소 복사",
+        );
+        signalOutput.append(
+          el("div", { className: "banner banner-warn" }, el("span", {
+            text: "이 주소는 지금 한 번만 보입니다. 창을 닫으면 다시 볼 수 없고, 필요하면 [주소 교체]로 새로 발급해야 합니다. 방 대화에는 올리지 마세요.",
+          })),
+          el("div", { className: "key-box", text: signalUrl }),
+          copyBtn,
+          signalCopyStatus,
+        );
+      };
+
+      signalBtn.addEventListener("click", async () => {
+        if (signalArmed !== null) {
+          window.clearTimeout(signalArmed);
+          signalArmed = null;
+          signalBtn.classList.remove("btn-danger");
+          signalBtn.disabled = true;
+          signalBtn.textContent = "발급하는 중…";
+          try {
+            const result = await rotateSignal(room.room_id);
+            signalUrl = typeof result?.signal_url === "string" ? result.signal_url : "";
+            signalEnabled = Boolean(signalUrl);
+            signalCreatedAt = Number(result?.created_at) || null;
+            signalStatus.textContent = signalEnabled
+              ? `발급됨 · ${stamp(signalCreatedAt)}`
+              : "발급하지 못했습니다.";
+            signalCopyStatus.textContent = "";
+            renderSignalUrl();
+          } catch (ex) {
+            signalStatus.textContent = errorMessage(ex);
+          } finally {
+            signalBtn.disabled = false;
+            signalBtn.textContent = signalLabel();
+          }
+          return;
+        }
+        signalBtn.textContent = signalEnabled
+          ? "한 번 더 누르면 기존 주소가 즉시 무효가 됩니다"
+          : "한 번 더 누르면 주소가 만들어집니다";
+        if (signalEnabled) signalBtn.classList.add("btn-danger");
+        signalArmed = window.setTimeout(disarmSignal, 5000);
+      });
+
+      if (typeof loadSignal === "function") {
+        loadSignal(room.room_id)
+          .then((result) => {
+            signalEnabled = Boolean(result?.enabled);
+            signalCreatedAt = Number(result?.created_at) || null;
+            signalBtn.textContent = signalLabel();
+            signalStatus.textContent = signalEnabled
+              ? `발급됨 · ${stamp(signalCreatedAt)}`
+              : "아직 발급하지 않았습니다.";
+          })
+          .catch((ex) => {
+            signalStatus.textContent = errorMessage(ex);
+          });
+      }
+
+      const signalSection = el(
+        "div",
+        { className: "field" },
+        el("label", { className: "field-label", text: "공개 신호 주소" }),
+        el("p", { className: "field-hint",
+          text: "로그인·열쇠 없이 '마지막 글 번호'와 '마지막 글 시각'만 보여 주는 주소입니다. 여러 비서가 새 글을 확인할 때 씁니다. 글 내용·작성자·방 정보는 나가지 않고, 1분에 60번까지 부를 수 있습니다." }),
+        signalStatus,
+        signalOutput,
+        signalBtn,
+      );
+
+      bodyBox.append(renameForm, signalSection, delBtn, el("p", { className: "field-hint",
         text: "삭제하면 참가자 접근이 바로 끊깁니다. 대화가 많은 방의 기록과 이미지는 정기 작업에서 나누어 지웁니다." }), errLine);
     },
   });

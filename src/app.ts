@@ -44,6 +44,7 @@ import {
   attachImageSummary, imageBudget, imageDigest, imageLimit, ImageLimit, IMAGE_SUMMARY_SQL,
   IMAGE_WRITE_RESERVE, imageUploadsOn, imageUsageLimits, loadImage, saveImage, type ImageSettings,
 } from "./images";
+import { signalRoute } from "./signal";
 
 export interface Env extends ImageSettings {
   DB: D1Database;
@@ -2194,6 +2195,8 @@ async function handleRequest(request: Request, env: Env, url: URL, ctx?: Executi
   const parts = url.pathname.split("/").filter(Boolean);
   const participantPath = parts.length === 3 && parts[0] === "r";
   const imagePath = parts[0] === "r" && parts[2] === "image" && parts.length === 4;
+  // /signal/{토큰}: 열쇠 없는 공개 신호 주소(마지막 글 번호·시각 두 필드만).
+  const signalPath = parts.length === 2 && parts[0] === "signal";
   // /r/{방}/board/history: 현황판 이전 판 보기(한 단계 더 깊은 경로 하나만 더 받는다).
   const boardHistoryPath = parts.length === 4 && parts[0] === "r" && parts[2] === "board" && parts[3] === "history";
   // /r/{방}/tasks, /r/{방}/tasks/{번호}/{action}: 작업 목록·상태 변경.
@@ -2210,6 +2213,7 @@ async function handleRequest(request: Request, env: Env, url: URL, ctx?: Executi
       if (mutation && !credentialRepair) await requireCapacity(env.DB, STOP_MUTATIONS);
     }
     if (isApi) return await api(request, env, url, ctx);
+    if (signalPath) return await signalRoute(request, env, parts[1]);
     if (url.pathname === "/healthz" && request.method === "GET") {
       // the operator's check after a deploy, rollback or restore: a bad KEY_EPOCH is reported here
       try {

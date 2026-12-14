@@ -35,6 +35,17 @@ body {
   display: none !important;
 }
 
+/* 앱·초대 대화 화면은 문서(html/body)를 스크롤하지 않는다.
+   스크롤은 대화 목록(.messages-scroll) 안에서만 일어나야 하고, 문서가 100dvh를 넘으면
+   좁은 창에서 입력창만 남고 아래가 빈 여백으로 밀리는 증상이 생긴다(app.js setShellLock). */
+html[data-shell-lock],
+html[data-shell-lock] body {
+  height: 100dvh;
+  min-height: 0;
+  overflow: hidden;
+  overscroll-behavior: none;
+}
+
 h1,
 h2,
 h3,
@@ -845,7 +856,12 @@ label {
   width: 100%;
   display: grid;
   grid-template-columns: var(--rooms-w) minmax(0, 1fr) var(--members-w);
+  /* 좁은 화면의 한 열에서도 행이 내용 높이로 늘어나지 않도록 1fr 행을 못 박는다. */
+  grid-template-rows: minmax(0, 1fr);
   background: var(--bg);
+  /* position: relative — 안쪽의 position:absolute 요소(예: 화면 낭독기용 .sr-only)가
+     문서 기준으로 빠져나가 문서 높이를 늘리지 않게 한다. */
+  position: relative;
   overflow: hidden;
 }
 
@@ -993,6 +1009,7 @@ label {
   flex-direction: column;
   min-width: 0;
   min-height: 0;
+  position: relative;
   background: var(--bg);
 }
 
@@ -1084,6 +1101,9 @@ label {
   padding-block: var(--sp-5) var(--sp-4);
   display: flex;
   flex-direction: column;
+  /* 이 스크롤 상자의 자리 기준점. 없으면 안쪽 .sr-only 들이 화면 기준으로 배치되어
+     문서 스크롤 높이를 대화 길이만큼 늘린다(빈 여백 버그의 원인). */
+  position: relative;
 }
 
 .date-divider {
@@ -1125,6 +1145,8 @@ label {
   gap: 0;
   min-width: 0;
   max-width: min(36rem, calc(100% - 40px));
+  /* 묶인 글의 .sr-only(보낸사람·시각) 를 이 글 안에 가둔다. */
+  position: relative;
 }
 
 .msg-row.is-mine .msg-col {
@@ -1756,6 +1778,8 @@ label {
   background: var(--bg);
   border-left: 1px solid var(--line);
   border-right: 1px solid var(--line);
+  position: relative;
+  overflow: hidden;
 }
 
 .guest-shell .pane-topbar,
@@ -1765,6 +1789,7 @@ label {
 
 .guest-shell .chat-pane {
   flex: 1;
+  min-height: 0;
 }
 
 /* =========================================================================

@@ -27,6 +27,7 @@ export const SENSITIVE = new RegExp(
     String.raw`\bxox[abprs]-[A-Za-z0-9-]{10,}`,
     String.raw`\bAIza[0-9A-Za-z_-]{30,}`,
     String.raw`\bam[kotsrid]_[A-Za-z0-9_-]{20,}`,
+    String.raw`\bsig_[A-Za-z0-9_-]{20,}`,
   ].join("|"),
   "iu",
 );
@@ -105,4 +106,8 @@ export const LIMITS: Record<string, [number, number]> = {
   space: [60, 60],
   space_day: [10_000, 86400],
   admin: [60, 60], // per owner
+  // 공개 신호 주소(로그인 없음): D1 이 아니라 프로세스 메모리에서 세는 창이다(src/signal.ts).
+  // 비서 여러 명이 1분에 한 번 묻는 정상 폴링에는 넉넉하고, 주소를 훑는 요청은 1분에 60번에서 막힌다.
+  signal: [60, 60], // per source address (hashed)
+  signal_token: [120, 60], // per signal token (hashed)
 };

@@ -1,7 +1,7 @@
 // AI 협업 우편함 v2 메인 앱 컨트롤러 (화면 1~9 라우팅 · 폴링 · 보안 수칙 통합)
 
-import { apiRequest, isAuthRefusal } from "./api.js?v=2.13.0";
-import { applyChatPreferences, notifyAssistantReply, openChatSettings, shouldSubmitMessage } from "./chat-settings.js?v=2.13.0";
+import { apiRequest, isAuthRefusal } from "./api.js?v=2.14.0";
+import { applyChatPreferences, notifyAssistantReply, openChatSettings, shouldSubmitMessage } from "./chat-settings.js?v=2.14.0";
 import {
   BRAND_NAME,
   HERO_TAGLINE,
@@ -16,7 +16,7 @@ import {
   errorMessage,
   kindMeta,
   validateMessageInput,
-} from "./constants.js?v=2.13.0";
+} from "./constants.js?v=2.14.0";
 import {
   buildAvatar,
   buildHeroIllustration,
@@ -34,7 +34,7 @@ import {
   isLongMessage,
   nowSeconds,
   refreshLiveCheckNodes,
-} from "./dom.js?v=2.13.0";
+} from "./dom.js?v=2.14.0";
 import {
   clearRoomKey,
   clearSpaceKey,
@@ -48,7 +48,7 @@ import {
   setRoomRemember,
   setSpaceKey,
   setSpaceRemember,
-} from "./keystore.js?v=2.13.0";
+} from "./keystore.js?v=2.14.0";
 import {
   createSheetManager,
   makeTwoStepButton,
@@ -60,12 +60,12 @@ import {
   openRoomCreateSheet,
   openRoomManageSheet,
   serverParticipantStatus,
-} from "./sheets.js?v=2.13.0&history=2&maintenance=1";
-import { PARTICIPANT_FILTERS, participantNotes, participantRole, participantRoleLabel } from "./participant-avatar.js?v=2.13.0";
-import { initTheme } from "./theme.js?v=2.13.0";
-import { createImagePicker, createImageViewer, formatImageBytes, postImage } from "./images.js?v=2.13.0";
+} from "./sheets.js?v=2.14.0&history=2&maintenance=1";
+import { PARTICIPANT_FILTERS, participantNotes, participantRole, participantRoleLabel } from "./participant-avatar.js?v=2.14.0";
+import { initTheme } from "./theme.js?v=2.14.0";
+import { createImagePicker, createImageViewer, formatImageBytes, postImage } from "./images.js?v=2.14.0";
 import { buildDashboardPage } from "./dashboard.js?v=3";
-import { MSG_FILTERS, filterMessages } from "./message-filter.js?v=2.13.0";
+import { MSG_FILTERS, filterMessages } from "./message-filter.js?v=2.14.0";
 
 initTheme();
 applyChatPreferences();
@@ -420,12 +420,21 @@ window.addEventListener("popstate", () => {
   bootCurrentRoute();
 });
 
+/* 대화 화면(/app · /r/{방})에서만 문서(html/body) 스크롤을 잠근다.
+   첫 화면·도움말·대시보드 같은 문서 페이지의 스크롤은 그대로 둔다. */
+function setShellLock(on) {
+  const root = document.documentElement;
+  if (on) root.dataset.shellLock = "1";
+  else delete root.dataset.shellLock;
+}
+
 /* =========================================================================
    화면 1 & 2: 첫 화면 (/) · 공간 만들기 · 복구 · 열쇠 저장 화면
    ========================================================================= */
 function renderLandingPage() {
   disposeTurnstile?.();
   disposeTurnstile = undefined;
+  setShellLock(false);
   clearNode(appRoot);
 
   const header = el(
@@ -1071,6 +1080,7 @@ async function loadSpaceBootstrap() {
    비서실 대시보드 (공간 인증 전용 화면)
    ========================================================================= */
 function renderDashboardPage() {
+  setShellLock(false);
   clearNode(appRoot);
   appRoot.appendChild(
     buildDashboardPage({
@@ -3810,6 +3820,7 @@ function buildChatTrustNotice() {
 }
 
 function renderOwnerApp() {
+  setShellLock(false);
   clearNode(appRoot);
   const spaceKey = getSpaceKey();
 
@@ -3968,6 +3979,7 @@ function renderOwnerApp() {
   if (state.settingsOpen) {
     shell.appendChild(buildSettingsPane());
     appRoot.appendChild(shell);
+    setShellLock(true);
     return;
   }
 
@@ -4031,6 +4043,14 @@ function renderOwnerApp() {
                       });
                       if (generation === state.sessionGen) await loadSpaceBootstrap();
                     },
+                    // 공개 신호 주소: 열쇠 없는 공개 주소의 상태 확인·발급/교체(공간 열쇠로만).
+                    loadSignal: (rid) =>
+                      apiRequest(`/api/rooms/${encodeURIComponent(rid)}/signal`, { spaceKey: getSpaceKey() }),
+                    rotateSignal: (rid) =>
+                      apiRequest(`/api/rooms/${encodeURIComponent(rid)}/signal/rotate`, {
+                        method: "POST",
+                        spaceKey: getSpaceKey(),
+                      }),
                     onDeleteRoom: async (rid) => {
                       const generation = state.sessionGen;
                       bumpRoomGen();
@@ -4184,6 +4204,7 @@ function renderOwnerApp() {
   }
 
   appRoot.appendChild(shell);
+  setShellLock(true);
   renderChatBanners();
   syncReplyBar();
 }
@@ -4192,6 +4213,7 @@ function renderOwnerApp() {
    화면 9: 초대받은 사람 화면 (/r/{room}/#k=)
    ========================================================================= */
 function renderGuestRoomApp() {
+  setShellLock(false);
   clearNode(appRoot);
   const roomId = state.guestRoomId;
   const pKey = getRoomKey(roomId);
@@ -4384,6 +4406,7 @@ function renderGuestRoomApp() {
   );
 
   appRoot.appendChild(shell);
+  setShellLock(true);
   renderChatBanners();
   syncReplyBar();
 }

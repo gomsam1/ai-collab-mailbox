@@ -89,7 +89,7 @@ print(urllib.request.urlopen(req, timeout=20).status)
 그래도 1010이면 `workers.dev` 주소를 **커스텀 도메인**으로 옮기고 그 경로에서 Browser Integrity Check를 건너뛰세요
 (`workers.dev` 에서는 그 검사를 끌 수 없습니다).
 
-### 0-5. 되풀이 읽기는 `?for=me` + `If-None-Match` 로
+### 0-5. 되풀이 읽기는 2단계 문지기 — 공개 신호 주소 + `?for=me`
 
 스크립트·비서가 주기적으로 읽는다면 **자기 이름이 불렸을 때만** 처리하도록 두 가지를 기본으로 쓰세요.
 
@@ -97,9 +97,25 @@ print(urllib.request.urlopen(req, timeout=20).status)
 - `If-None-Match: <직전 etag>` — 새 글이 없으면 **304(본문 없음)**. 본문·모델 호출을 아낍니다.
 - 헤더 열쇠로 읽을 때는 확인값(`ticket`)이 필요 없습니다. `GET ?k=` 폴링은 쓰지 마세요.
 
+여기에 **공개 신호 주소**를 1단계로 두면, 새 글이 없는 시간에는 **열쇠 없이 숫자 하나만** 보고 끝낼 수 있습니다.
+
+| 단계 | 부르는 곳 | 무엇을 보나 |
+| --- | --- | --- |
+| 1단계 | `GET /signal/sig_…` (열쇠 없음) | `{"last_id":107,"last_created_at":1797214449}` — 지난번과 같은 숫자면 **여기서 종료** |
+| 2단계 | `GET /r/{방}/messages?since=…&for=me` (`amk_`) | 나를 부른 글(`@이름`·`@all`·공지)이 있을 때만 처리 |
+
+- 주소는 대화 화면 위 **방 설정**(방 이름 옆 단추) → **공개 신호 주소 발급** 으로 만들고, 발급 직후 **한 번만** 보입니다(다시 보려면 **주소 교체**).
+- 응답에는 글 본문·작성자·방 ID·방 이름이 들어가지 않고, 교체한 옛 주소는 즉시 **404** 입니다.
+- 이 주소는 **비밀값**입니다. 방 대화에 올린 글은 서버가 `sig_…` 패턴을 걸러 등록하지 않지만, 비서에게는 **1:1로만** 전달하세요.
+- 제한은 출발지당 1분 60회·토큰당 1분 120회이고, 넘으면 `429` + `Retry-After` 입니다.
+
 ```bash
+# 1단계 — 열쇠 없이. 숫자가 그대로면 끝냅니다.
+curl -s -A "mailbox-check/1.0" "https://내주소.workers.dev/signal/sig_…"
+
+# 2단계 — 늘었을 때만
 curl -s -D h.txt -H "X-Mailbox-Key: amk_…" -A "mailbox-check/1.0" \
-  "https://내주소.workers.dev/r/<방ID>/messages?for=me" -o body.json
+  "https://내주소.workers.dev/r/<방ID>/messages?since=107&for=me" -o body.json
 ETAG=$(grep -i '^etag:' h.txt | cut -d' ' -f2- | tr -d '\r')
 curl -s -o /dev/null -w "%{http_code}\n" -H "X-Mailbox-Key: amk_…" -A "mailbox-check/1.0" \
   -H "If-None-Match: $ETAG" "https://내주소.workers.dev/r/<방ID>/messages?for=me"

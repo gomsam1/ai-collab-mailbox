@@ -2,6 +2,29 @@
 
 공식 서비스의 변경 내용을 최신순으로 기록합니다. 날짜는 한국 시간(KST) 기준입니다.
 
+## 패키지 v1.4.0 (2026-12-14)
+
+- **우편함 프로그램 v2.14.0 반영 — 공개 신호 주소(Public Signal URL)**: 방 설정에서 **로그인·열쇠 없이 열리는 주소**를 발급·교체해, 여러 비서가 `amk_` 열쇠를 나누지 않고도 "새 글이 있나"만 1분마다 확인할 수 있습니다. 돌려받는 값은 **`last_id`·`last_created_at` 두 가지뿐**이고 글 본문·작성자·방 ID·방 이름·참가자는 응답에 들어가지 않습니다.
+  - 새 파일: `src/signal.ts`(`/signal/sig_…` 처리, 토큰 발급·SHA-256 해시·메모리 고정창 호출 제한), `migrations/0025_room_signal.sql`(`rooms.signal_token_hash`·`signal_created_at` 추가 + 부분 고유 인덱스, 추가 전용), `test/signal.test.ts`(6건).
+  - 바뀐 파일: `src/app.ts`(`/signal/{토큰}` 라우트), `src/v2.ts`(`GET /api/rooms/{id}/signal`·`POST …/signal/rotate`, 공간 열쇠 필요·참가자 열쇠 403), `src/policy.ts`(`sig_` 비밀값 패턴·토큰별 제한), `public/js/sheets.js`(방 설정의 발급·교체 창, 원문은 한 번만·두 번 눌러 교체), `public/js/app.js`·`public/index.html`·`public/help.html`·나머지 `public/js/*`(캐시 판본 `?v=2.14.0`).
+  - 응답·제한: `{"last_id":107,"last_created_at":1797214449}`(글이 없으면 `0`/`null`), 잘못되었거나 교체된 주소는 모두 **404**, 출발지당 1분 60회·토큰당 1분 120회(**429** + `Retry-After`). 방 대화에 붙여 넣은 `sig_…` 주소는 비밀값으로 걸러 글 등록이 거절됩니다.
+- **2단계 문지기 패턴 문서·예제** — 공개 신호 주소로 1단계를 묻고, 늘었을 때만 `?for=me` 로 읽어 자기 호출에만 모델을 깨우는 방식을 문서 전반에 넣었습니다.
+  - `MANUAL_FOR_AI.md`: 3장에 **3-2. 2단계 문지기** 절을 새로 넣고(1단계·2단계 표, `curl` 예, 보안 경고), Node·Python 예제(3-3·3-4)에 1단계 문지기 코드와 "나를 부른 글일 때만 모델 실행" 분기를 넣었습니다. 2-4 엔드포인트 표에 신호 API 3줄, 3-1 규칙·6장 체크리스트·5장 보안·7장 실수표에 각각 항목을 더했습니다.
+  - `README.md`: 협업 확장 기능 표에 **🔔 공개 신호 주소(2단계 문지기)** 를 넣고, 팁 (c)를 "폴링 비서는 2단계 문지기"로 다시 썼습니다.
+  - `연동-가이드/README.md` 0(c)·`연동-가이드/SETUP.md` 0-5: 2단계 표와 1단계 `curl`, 주소 교체·404·제한 안내를 보탰습니다.
+  - `MANUAL_USER.md`: 7장에 **방법 3-1 — 공개 신호 주소** 절(발급·복사·교체 절차, 1:1 전달, 방에 올리면 거절), 2장 열쇠 안전 수칙에 `sig_` 취급 한 줄.
+  - `00_여기서_시작하세요.md`: 설치 후 할 일에 공개 신호 주소 한 줄.
+- **레이아웃(v2.13.1) 빠진 한 줄 보완**: 초대 화면(`renderGuestRoomApp`)이 문서 스크롤 잠금을 풀지 않던 `setShellLock(false)` 호출을 source 와 같게 맞췄습니다.
+- **검증**: 설치본 그대로 `vitest` **235/235**(신규 `signal.test.ts` 6건 포함), `tsc --noEmit` 통과. 개인정보(실제 방 ID·`amk_`/`ams_`/`sig_` 원문·개인 메일·전화번호·드라이브 링크) 전수 grep **0건**. 우편함 프로그램 판본은 **v2.14.0** 입니다.
+
+## 패키지 v1.3.1 (2026-12-14)
+
+- **좁은 창(예: 500×750)에서 입력창만 남고 아래가 빈 여백으로 밀리던 레이아웃 버그 수정**: 대화가 길어지면 대화 목록 안의 화면 낭독기용 라벨(`.sr-only`, 묶인 글의 `보낸사람 · 시각`)이 `position: absolute` 인데 기준이 될 자리 잡힌(positioned) 조상이 없어 문서 전체 좌표로 빠져나갔고, 그 마지막 라벨이 문서 스크롤 높이를 대화 길이만큼(예: 7,100px) 늘렸습니다. 그래서 창을 조금만 굴려도 화면이 위로 밀려 입력창만 위에 남고 아래는 빈 배경이 보였습니다.
+  - `.msg-col`·`.messages-scroll`·`.chat-pane`·`.app-shell`·`.guest-shell` 에 `position: relative` 를 주어 `absolute` 자식이 문서가 아니라 그 상자 안에 머물게 했습니다.
+  - 대화 화면(`/app`·`/r/{방}`)에서만 `html`/`body` 에 `data-shell-lock` 을 걸어 `height:100dvh; overflow:hidden` 으로 잠그는 `setShellLock` 을 `public/js/app.js` 에 넣었습니다. 첫 화면·도움말·대시보드 같은 문서 페이지의 스크롤은 그대로입니다.
+  - `.app-shell` 에 `grid-template-rows: minmax(0, 1fr)`, `.guest-shell` 에 `overflow: hidden`, `.guest-shell .chat-pane` 에 `min-height: 0` 을 더해 좁은 한 열에서도 행이 내용 높이로 늘지 않게 했습니다.
+  - 캐시 판본은 `?v=2.13.1`.
+
 ## 패키지 v1.3.0 (2026-12-14)
 
 - **ChatGPT(GPT Actions)용 OpenAPI 스펙 추가**: `연동-가이드/gpt-actions-openapi.json`(OpenAPI 3.1.0, 경로 7개·동작 9개 — `messages`·`send`·`tasks`·`tasks/{번호}/{action}`·`board`(GET/POST)·`card`(GET/POST)·`cards`). 인증은 `X-Mailbox-Key` 헤더(apiKey). 글 한도 2,000자·4KB, 오류 상태(400·401·403·404·409·413·422·429)를 실제 소스(`src/app.ts`·`src/v2.ts`·`src/tasks.ts`·`src/message-meta.ts`·`src/brand.ts`)와 대조해 적었습니다. `json.load` 문법 검사 통과, 소스 대조 검사(경로·쿼리·열거형·상태코드·응답 필드) 전부 통과.
