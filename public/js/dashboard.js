@@ -1,5 +1,5 @@
 // 비서실 대시보드 화면: 서버가 준 JSON만 텍스트 노드로 그린다(innerHTML·인라인 style 없음, CSP 준수).
-import { el, icon } from "./dom.js?v=2.14.0";
+import { el, icon } from "./dom.js?v=2.18.1";
 
 const MAX_ITEMS = 24;
 

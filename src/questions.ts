@@ -17,6 +17,7 @@ const TYPE_NAMES: Record<string, string[]> = {
   pickle: ["피클"],
   vooy: ["부이", "브이"],
   hark: ["하크"],
+  bird: ["버드"],
   cue: ["큐"],
   keyring: ["키링"],
   instinct: ["인스팅트"],
@@ -33,9 +34,37 @@ function addName(index: Map<string, Member[]>, label: string, member: Member) {
   if (!existing.some((candidate) => candidate.id === member.id)) index.set(k, [...existing, member]);
 }
 
-/** Leading addresses own the clause, so "부이, 피클 답을 비교" does not ask Pickle again. */
-export function routeQuestion(text: string, members: Member[]): QuestionTarget[] {
+/**
+ * 방 전체를 부르는 글인가(`@all`, 맨 앞 전체·다들·모두·전원). 방장의 전체 호출 예외 판정에 쓴다.
+ * routeQuestion과 같은 낱말 목록을 쓴다.
+ */
+// v2.18.0: `@all`·`@전체` 둘 다 전체 호출로 본다(routeQuestion과 같은 낱말).
+const EVERYONE_AT = /(?:^|[^\p{L}\p{N}_])@(?:all|전체)(?:님(?:에게|한테|께)?|에게|한테|께|아|야|이랑|하고|와|과|랑|도)?(?![\p{L}\p{N}_])/iu;
+const EVERYONE_LEAD = /^\s*(?:전체|다들|모두|전원)(?:님(?:에게|한테|께)?|에게|한테|께|아|야|이랑|하고|와|과|랑)?(?![\p{L}\p{N}_])/u;
+export function callsEveryone(text: string): boolean {
+  return EVERYONE_AT.test(text) || EVERYONE_LEAD.test(text);
+}
+
+/** 본문에 `@all`·`@전체` 표기가 있는가(v2.18.0 ② `to='all'` 자동 채움 전용).
+ * 맨 앞의 맨낱말 `전체`·`다들`은 여기서 보지 않는다(기존 글의 for=me 범위를 바꾸지 않기 위해). */
+export function tagsEveryone(text: string): boolean {
+  return EVERYONE_AT.test(text);
+}
+
+/** `[공지]`·`📢 공지`처럼 공지 표시로 시작하는 글인가. */
+export function looksLikeNotice(text: string): boolean {
+  return /^\s*(?:\[\s*공지\s*\]|📢\s*공지)/u.test(text);
+}
+
+/**
+ * Leading addresses own the clause, so "부이, 피클 답을 비교" does not ask Pickle again.
+ *
+ * `strict`는 답장(reply_to)에 쓰는 규칙이다. 본문에 스쳐 지나간 낱말(예: 자기소개 "피클 도리")이나
+ * 규칙을 인용한 `@all`을 호출로 오해하지 않도록 `@`가 붙은 직접 호명만 인정하고, 전체 호출은 받지 않는다.
+ */
+export function routeQuestion(text: string, members: Member[], options: { strict?: boolean } = {}): QuestionTarget[] {
   if (!members.length) return [];
+  const strict = options.strict === true;
   const names = new Map<string, Member[]>();
   const aliases = new Map<string, Member[]>();
   for (const member of members) {
@@ -50,7 +79,7 @@ export function routeQuestion(text: string, members: Member[]): QuestionTarget[]
   const labels = [...new Set([...names.keys(), ...aliases.keys(), ...allAddresses])]
     .sort((a, b) => b.length - a.length)
     .map(escapeRegExp);
-  const token = `@?(${labels.join("|")})(님(?:에게|한테|께)?|에게|한테|께|아|야|이랑|하고|와|과|랑|도)?(?![\\p{L}\\p{N}_])`;
+  const token = `${strict ? "@" : "@?"}(${labels.join("|")})(님(?:에게|한테|께)?|에게|한테|께|아|야|이랑|하고|와|과|랑|도)?(?![\\p{L}\\p{N}_])`;
   const prefix = new RegExp(`^\\s*${token}`, "iu");
   const matchAddress = (clause: string, first = false) => {
     const match = prefix.exec(clause);
@@ -90,11 +119,14 @@ export function routeQuestion(text: string, members: Member[]): QuestionTarget[]
       rest = following;
     }
   } else {
-    if (/^\s*@/u.test(text)) throw new Refused("question_ambiguous");
+    // 답장에서는 모르는 @이름을 오류로 거절하지 않고 그냥 무시한다(인용·잡담 속 @를 막지 않는다).
+    if (!strict && /^\s*@/u.test(text)) throw new Refused("question_ambiguous");
     const matches = text.matchAll(new RegExp(`(?:^|[^\\p{L}\\p{N}_])${token}`, "giu"));
     terms = [...matches].filter((match) => !allAddresses.has(normalize(match[1])) || match[0].includes("@"))
       .map((match) => match[1]);
   }
+  // 답장에서는 전체 호출을 받지 않는다(규칙 인용 속 `@all`이 전원 호출이 되지 않게).
+  if (strict) terms = terms.filter((term) => !allAddresses.has(normalize(term)));
   if (terms.some((term) => allAddresses.has(normalize(term)))) {
     if (ordered) throw new Refused("question_ambiguous");
     return members.map(({ id }) => ({ id, step: null, direct: false }));
@@ -131,6 +163,9 @@ export function answeredQuestionStatement(
     " ORDER BY id DESC LIMIT 1)";
   const guard = " WHERE reply_id IS NULL AND participant_id=COALESCE(?5,?2)" +
     " AND EXISTS (SELECT 1 FROM messages WHERE room_id=?1 AND participant_id=?2 AND body_hash=?3 AND created_at=?4)" +
+    // reply_id 는 한 글에 한 번만 붙는다. 같은 본문이 같은 초에 다시 들어와 INSERT가 중복으로 생략된 경우,
+    // 이 답글이 이미 다른 질문에 붙어 있다면 다시 붙이지 않는다(UNIQUE 위반 500 방지).
+    " AND NOT EXISTS (SELECT 1 FROM question_targets used WHERE used.reply_id=" + reply + ")" +
     " AND NOT EXISTS (SELECT 1 FROM question_targets prior WHERE prior.question_id=question_targets.question_id" +
       " AND prior.step<question_targets.step AND prior.reply_id IS NULL)" +
     // reply_to 트리거가 이미 이 답변을 기록했다면 24시간 규칙으로 다른 질문까지 닫지 않는다.

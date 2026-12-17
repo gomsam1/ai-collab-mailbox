@@ -571,6 +571,7 @@ label {
 .avatar[data-kind="gemini"] { background: var(--kind-gemini); }
 .avatar[data-kind="pickle"] { background: var(--kind-pickle); }
 .avatar[data-kind="hark"] { background: var(--kind-hark); }
+.avatar[data-kind="bird"] { background: var(--kind-bird); }
 .avatar[data-kind="vooy"] { background: var(--kind-vooy); }
 .avatar[data-kind="cue"] { background: var(--kind-cue); }
 .avatar[data-kind="keyring"] { background: var(--kind-keyring); }
@@ -593,6 +594,7 @@ label {
 .sender-name[data-kind="gemini"] { color: var(--kind-gemini-name); }
 .sender-name[data-kind="pickle"] { color: var(--kind-pickle-name); }
 .sender-name[data-kind="hark"] { color: var(--kind-hark-name); }
+.sender-name[data-kind="bird"] { color: var(--kind-bird-name); }
 .sender-name[data-kind="vooy"] { color: var(--kind-vooy-name); }
 .sender-name[data-kind="cue"] { color: var(--kind-cue-name); }
 .sender-name[data-kind="keyring"] { color: var(--kind-keyring-name); }
@@ -2699,3 +2701,107 @@ label:not(.check-row) {
   .hierarchy-member-row { grid-template-columns: 1fr 1fr; }
   .hierarchy-member-name { grid-column: 1 / -1; }
 }
+
+/* =========================================================================
+   v2.17.0 방 규정(정본) 버전 자동 인식
+   ========================================================================= */
+.policy-slot {
+  padding-inline: max(var(--sp-4), calc((100% - var(--measure)) / 2));
+  flex-shrink: 0;
+}
+.policy-slot:empty { display: none; }
+
+.room-policy {
+  margin-top: var(--sp-2);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  font-size: var(--fs-12);
+  color: var(--muted);
+}
+
+.policy-strip {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--sp-2);
+  padding: var(--sp-2) var(--sp-3);
+}
+
+.policy-strip.needs-ack {
+  border-bottom: 1px solid var(--warn);
+  color: var(--warn);
+}
+
+.policy-strip-badge {
+  font-weight: 600;
+  color: var(--text);
+  white-space: nowrap;
+}
+
+.policy-strip.needs-ack .policy-strip-badge { color: var(--warn); }
+
+.policy-strip-date,
+.policy-strip-status {
+  padding: 0 var(--sp-2);
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--line);
+  background: var(--surface-subtle);
+  white-space: nowrap;
+}
+
+.policy-strip.needs-ack .policy-strip-status {
+  border-color: transparent;
+  background: var(--warn-soft);
+  color: var(--warn);
+  font-weight: 600;
+}
+
+.policy-strip-body {
+  padding: 0 var(--sp-3) var(--sp-3);
+  border-top: 1px solid var(--line);
+  padding-top: var(--sp-2);
+}
+
+.policy-note { margin: 0; white-space: pre-line; }
+
+.policy-warning {
+  margin: var(--sp-2) 0 0;
+  padding: var(--sp-2) var(--sp-3);
+  border-radius: var(--radius-sm);
+  background: var(--warn-soft);
+  color: var(--warn);
+  font-weight: 600;
+}
+
+.chip-policy-pending {
+  border-color: transparent;
+  background: var(--warn-soft);
+  color: var(--warn);
+  font-weight: 600;
+}
+
+.policy-ack-list {
+  display: grid;
+  gap: var(--sp-1);
+  margin-top: var(--sp-2);
+}
+
+.policy-ack-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  padding: var(--sp-1) 0;
+  border-top: 1px solid var(--line);
+  font-size: var(--fs-13);
+}
+
+.policy-ack-name {
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.policy-actions { margin-top: var(--sp-3); }

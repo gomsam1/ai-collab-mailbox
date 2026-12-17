@@ -54,6 +54,7 @@
   --kind-gemini: #5E5A8A;
   --kind-pickle: #6F7A3E;
   --kind-hark: #945B4F;
+  --kind-bird: #1F7A55;
   --kind-vooy: #985656;
   --kind-cue: #457570;
   --kind-keyring: #886B38;
@@ -69,6 +70,7 @@
   --kind-gemini-name: #504C7A;
   --kind-pickle-name: #535F2B;
   --kind-hark-name: #7D493E;
+  --kind-bird-name: #15653F;
   --kind-vooy-name: #824646;
   --kind-cue-name: #355F5B;
   --kind-keyring-name: #6F5528;
@@ -154,6 +156,7 @@
   --kind-gemini-name: #B2AEDD;
   --kind-pickle-name: #B8C588;
   --kind-hark-name: #DBA396;
+  --kind-bird-name: #8FD3AC;
   --kind-vooy-name: #DE9E9E;
   --kind-cue-name: #8EC4BE;
   --kind-keyring-name: #D6BC86;
@@ -192,6 +195,7 @@
     --kind-gemini-name: #B2AEDD;
     --kind-pickle-name: #B8C588;
     --kind-hark-name: #DBA396;
+    --kind-bird-name: #8FD3AC;
     --kind-vooy-name: #DE9E9E;
     --kind-cue-name: #8EC4BE;
     --kind-keyring-name: #D6BC86;

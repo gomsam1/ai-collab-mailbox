@@ -14,6 +14,7 @@ export const ASSISTANT_DEFAULTS = Object.freeze({
   chatgpt: header,
   gemini: header,
   hark: Object.freeze({ delivery: "manual", interval_minutes: DEFAULT_INTERVAL_MINUTES }),
+  bird: Object.freeze({ delivery: "manual", interval_minutes: DEFAULT_INTERVAL_MINUTES }),
   other: header,
 });
 

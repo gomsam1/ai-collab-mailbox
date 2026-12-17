@@ -126,6 +126,35 @@ export function isExpired(message: { expires_at?: string | null }, now: number):
 
 const STATUS_PREFIX = /^\s*\[(확인|수행중|중단|완료|승인|문의)\]/u;
 
+/** 말머리 → 글 유형. `[수행중]`·`[제안]`·`[건의]`는 맞는 유형이 없어 표에 넣지 않는다(일반 글 그대로). */
+const HEAD_TYPES: Record<string, MsgType> = {
+  확인: "ack", 승인: "ack", 완료: "result", 문의: "ask", 중단: "ask", 공지: "notice",
+};
+const HEAD_MARK = /^(?:[\[【［]\s*(확인|승인|완료|문의|중단|공지|수행중|제안|건의)\s*[\]】］]|📢\s*공지(?![\p{L}\p{N}_]))/u;
+/** 말머리 앞에 붙는 것: 공백·`@이름` 호명(이름은 띄어쓰기를 포함할 수 있다: `@피클 비서`)·`[#번호]` 인용·강조 표시(`**`·`>` 등). */
+const HEAD_LEAD = /^(?:\s+|@[^\s\[\]【［]+(?:\s+[^\s\[\]【［]{1,20}){0,2}\s+|\[#\d+\]|[*_>]{1,3})/u;
+
+/**
+ * 본문 말머리로 글 유형을 추정한다(2026-12-16). `type`이 비어 있거나 기본값(chat)일 때만 쓴다.
+ * 첫 줄에서 앞의 호명·인용을 건너뛴 뒤 말머리가 오면 그 유형을, 해당 유형이 없으면 null을 준다.
+ * - `[확인]`·`[승인]` → ack / `[완료]` → result / `[문의]` → ask
+ * - `[중단]` → ask (스키마에 차단 유형이 없어 '판단이 필요한 글'로 본다)
+ * - `[공지]`·`📢 공지` → notice (쓸 수 있는 권한은 부르는 쪽이 확인한다)
+ */
+export function inferMsgType(body: string): MsgType | null {
+  const first = body.normalize("NFC").split(/\r?\n/).map((line) => line.trim()).find(Boolean) ?? "";
+  let rest = first;
+  for (;;) {
+    const lead = HEAD_LEAD.exec(rest);
+    if (!lead || !lead[0].length) break;
+    rest = rest.slice(lead[0].length);
+  }
+  const mark = HEAD_MARK.exec(rest);
+  if (!mark) return null;
+  if (!mark[1]) return "notice";
+  return HEAD_TYPES[mark[1]] ?? null;
+}
+
 /** 본문이 상태 표기로 시작하면 그 상태를 돌려준다. */
 export function statusOf(body: string): string | null {
   return STATUS_PREFIX.exec(body)?.[1] ?? null;

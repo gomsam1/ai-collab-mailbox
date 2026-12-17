@@ -367,6 +367,75 @@ describe("비서 간 인계와 멈춤", () => {
   });
 });
 
+describe("방장의 전체 호출과 답장 호명", () => {
+  const setHierarchy = (roomId: string, key: string, body: Json) =>
+    call(`/api/rooms/${roomId}/hierarchy`, "PATCH", key, body);
+
+  it("lets the chief's @all through the 3-turn stop and restarts the chain", async () => {
+    const owner = await ok(signup());
+    const room = await newRoom(owner.key);
+    const chief = await addMember(room.room_id, owner.key, { name: "피클 비서", ai_type: "pickle" });
+    const mate = await addMember(room.room_id, owner.key, { name: "와따", ai_type: "other" });
+    await ok(setHierarchy(room.room_id, owner.key, {
+      chief_participant_id: chief.participant_id, hierarchy_enabled: true,
+    }));
+    const path = `/api/rooms/${room.room_id}/messages`;
+    const questions = async (id: number) =>
+      (await ok(call(`${path}?since=0`, "GET", owner.key))).questions
+        .filter((q: Json) => q.question_id === id).map((q: Json) => q.participant_id).sort();
+
+    // 사람 글이 끊은 뒤 비서 글이 세 번 이어지게 만든다.
+    await ok(call(path, "POST", owner.key, { text: "@피클 비서 시작해 줘" }));
+    for (let i = 0; i < 3; i += 1) {
+      const hop = await ok(call(path, "POST", i % 2 === 0 ? chief.key : mate.key,
+        { text: i % 2 === 0 ? `@와따 확인 ${i}` : `@피클 비서 확인 ${i}` }));
+      expect(hop.handoff_stopped).toBe(false);
+    }
+    // 일반 비서의 네 번째 글은 그대로 멈춘다.
+    expect((await ok(call(path, "POST", mate.key, { text: "@피클 비서 한 번 더" }))).handoff_stopped).toBe(true);
+
+    // 같은 자리에서 방장이 @all 을 올리면 예외로 통과하고, 그 글이 새 사슬의 시작이 된다.
+    const summoned = await ok(call(path, "POST", chief.key, { text: "@all 전수조사 답해 주세요" }));
+    expect(summoned.handoff_stopped).toBe(false);
+    expect(await questions(summoned.id)).toEqual([mate.participant_id]);
+    expect(await db.prepare("SELECT chain_depth AS d FROM messages WHERE id=?").bind(summoned.id).first("d")).toBe(0);
+    // 새 사슬에서는 바로 다음 비서 글이 다시 1단계로 이어진다(연속 차단에 걸리지 않는다).
+    expect((await ok(call(path, "POST", mate.key, { text: "@피클 비서 답했습니다" }))).handoff_stopped).toBe(false);
+  });
+
+  it("does not take incidental words in a reply as a call", async () => {
+    const owner = await ok(signup());
+    const room = await newRoom(owner.key);
+    const chief = await addMember(room.room_id, owner.key, { name: "피클 비서", ai_type: "pickle" });
+    const mate = await addMember(room.room_id, owner.key, { name: "와따", ai_type: "other" });
+    const path = `/api/rooms/${room.room_id}/messages`;
+    const questions = async (id: number) =>
+      (await ok(call(`${path}?since=0`, "GET", owner.key))).questions
+        .filter((q: Json) => q.question_id === id).map((q: Json) => q.participant_id).sort();
+
+    const ask = await ok(call(path, "POST", owner.key, { text: "@all 현황 답해 주세요" }));
+    expect(await questions(ask.id)).toEqual([chief.participant_id, mate.participant_id].sort());
+
+    // 답장 안에서 규칙을 인용해 쓴 @all·자기소개 속 이름은 호출이 아니다.
+    const quoted = await ok(call(path, "POST", mate.key, {
+      reply_to: ask.id, text: "[완료] 와따 현황입니다. 저는 @all·[공지]일 때만 깨어납니다. (피클 비서 규칙 참고)",
+    }));
+    expect(quoted.handoff_stopped).toBe(false);
+    expect(await questions(quoted.id)).toEqual([]);
+    // 원글에서는 답한 비서만 완료로 바뀌고, 나머지는 그대로 답변 대기다.
+    const asked = (await ok(call(`${path}?since=0`, "GET", owner.key))).questions
+      .filter((q: Json) => q.question_id === ask.id)
+      .map((q: Json) => [q.participant_id, q.reply_id === quoted.id]);
+    expect(asked.sort()).toEqual([[chief.participant_id, false], [mate.participant_id, true]].sort());
+
+    // 답장이라도 `@이름`으로 직접 부르면 그 비서에게는 간다.
+    const direct = await ok(call(path, "POST", chief.key, {
+      reply_to: quoted.id, text: "@와따 이 부분만 다시 봐 주세요",
+    }));
+    expect(await questions(direct.id)).toEqual([mate.participant_id]);
+  });
+});
+
 describe("방 공통 지침", () => {
   it("saves a guide for the owner and shows it to every reader", async () => {
     const owner = await ok(signup());

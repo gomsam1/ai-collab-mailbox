@@ -88,9 +88,43 @@ it("lets only the first space issue a one-use, 24-hour invite code", async () =>
 
   // 두 번째 공간은 403
   await denied(call("/api/invites", { method: "POST", key: second.key, body: {} }), 403, "forbidden");
-  // 인증 없는 요청·참가자 열쇠·GET은 거절
+  // 인증 없는 요청은 거절
   await denied(call("/api/invites", { method: "POST", body: {} }), 401, "unauthorized");
-  await denied(call("/api/invites", { key: first.key }), 404, "not_found");
+});
+
+it("shows the owner the invite codes already issued, without issuing a new one", async () => {
+  const first = await signup();
+  const second = await signup();
+  const issued = await ok(call("/api/invites", { method: "POST", key: first.key, body: {} }));
+
+  const before = await db.prepare("SELECT count(*) AS n FROM invite_codes").first<number>("n");
+  const list = await ok<{ codes: { code: string | null; active: boolean; used: number; max_uses: number }[]; recoverable: boolean }>(
+    call("/api/invites", { key: first.key }),
+  );
+  // 조회는 새 코드를 만들지 않는다.
+  expect(await db.prepare("SELECT count(*) AS n FROM invite_codes").first("n")).toBe(before);
+  // 방금 발급한 코드가 그대로 보이고, 아직 쓸 수 있는 상태다.
+  expect(list.recoverable).toBe(true);
+  expect(list.codes[0]).toMatchObject({ code: issued.code, active: true, used: 0, max_uses: 1 });
+  // 원문은 여전히 code_hash 열에 저장하지 않는다(열쇠로 봉인한 사본만).
+  expect(await db.prepare("SELECT count(*) AS n FROM invite_codes WHERE code_hash LIKE 'ami_%' OR code_sealed LIKE 'ami_%'").first("n"))
+    .toBe(0);
+  // 다른 공간·참가자 열쇠·인증 없는 요청은 볼 수 없다.
+  await denied(call("/api/invites", { key: second.key }), 403, "forbidden");
+  await denied(call("/api/invites"), 401, "unauthorized");
+});
+
+it("marks codes issued before the sealed copy existed as unrecoverable instead of failing", async () => {
+  const first = await signup();
+  // 예전 방식(해시만)으로 발급된 코드
+  await db.prepare("INSERT INTO invite_codes(code_hash,created_at,max_uses,expires_at,space_id)" +
+    " VALUES(?,unixepoch(),1,unixepoch()+600,?)")
+    .bind(await sha256hex("ami_oldhashonly"), first.space_id).run();
+  const list = await ok<{ codes: { code: string | null; active: boolean }[]; recoverable: boolean }>(
+    call("/api/invites", { key: first.key }),
+  );
+  expect(list.recoverable).toBe(false);
+  expect(list.codes[0]).toMatchObject({ code: null, active: true });
 });
 
 it("tells the app which space may show the invite button", async () => {

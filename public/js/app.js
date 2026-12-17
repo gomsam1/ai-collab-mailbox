@@ -1,7 +1,7 @@
 // AI 협업 우편함 v2 메인 앱 컨트롤러 (화면 1~9 라우팅 · 폴링 · 보안 수칙 통합)
 
-import { apiRequest, isAuthRefusal } from "./api.js?v=2.14.0";
-import { applyChatPreferences, notifyAssistantReply, openChatSettings, shouldSubmitMessage } from "./chat-settings.js?v=2.14.0";
+import { apiRequest, isAuthRefusal } from "./api.js?v=2.18.1";
+import { applyChatPreferences, notifyAssistantReply, openChatSettings, shouldSubmitMessage } from "./chat-settings.js?v=2.18.1";
 import {
   BRAND_NAME,
   HERO_TAGLINE,
@@ -16,7 +16,7 @@ import {
   errorMessage,
   kindMeta,
   validateMessageInput,
-} from "./constants.js?v=2.14.0";
+} from "./constants.js?v=2.18.1";
 import {
   buildAvatar,
   buildHeroIllustration,
@@ -34,7 +34,7 @@ import {
   isLongMessage,
   nowSeconds,
   refreshLiveCheckNodes,
-} from "./dom.js?v=2.14.0";
+} from "./dom.js?v=2.18.1";
 import {
   clearRoomKey,
   clearSpaceKey,
@@ -48,7 +48,7 @@ import {
   setRoomRemember,
   setSpaceKey,
   setSpaceRemember,
-} from "./keystore.js?v=2.14.0";
+} from "./keystore.js?v=2.18.1";
 import {
   createSheetManager,
   makeTwoStepButton,
@@ -60,12 +60,12 @@ import {
   openRoomCreateSheet,
   openRoomManageSheet,
   serverParticipantStatus,
-} from "./sheets.js?v=2.14.0&history=2&maintenance=1";
-import { PARTICIPANT_FILTERS, participantNotes, participantRole, participantRoleLabel } from "./participant-avatar.js?v=2.14.0";
-import { initTheme } from "./theme.js?v=2.14.0";
-import { createImagePicker, createImageViewer, formatImageBytes, postImage } from "./images.js?v=2.14.0";
+} from "./sheets.js?v=2.18.1&history=2&maintenance=1";
+import { PARTICIPANT_FILTERS, participantNotes, participantRole, participantRoleLabel, policyAckChip } from "./participant-avatar.js?v=2.18.1";
+import { initTheme } from "./theme.js?v=2.18.1";
+import { createImagePicker, createImageViewer, formatImageBytes, postImage } from "./images.js?v=2.18.1";
 import { buildDashboardPage } from "./dashboard.js?v=3";
-import { MSG_FILTERS, filterMessages } from "./message-filter.js?v=2.14.0";
+import { MSG_FILTERS, filterMessages } from "./message-filter.js?v=2.18.1";
 
 initTheme();
 applyChatPreferences();
@@ -128,6 +128,13 @@ const state = {
   guideEditing: false,
   // 방의 최고권한 방장·위계 상태(메시지 응답의 room.hierarchy).
   roomHierarchy: null,
+  // v2.17.0: 방 규정 정본(room.policy)과 내 확인(policy_ack)·경고 문장. 서버가 내려준 값만 쓴다.
+  roomPolicy: null,
+  policyAck: null,
+  policyWarning: null,
+  policyOpen: false,
+  policyEditing: false,
+  policyError: "",
   // v1 2단계: 고정 현황판과 내 카드(서버가 내려준 값만). canEditBoard는 서버가 판단한 권한이다.
   roomBoard: null,
   canEditBoard: false,
@@ -225,6 +232,9 @@ function resetSessionView() {
   state.guideOpen = false;
   state.guideEditing = false;
   state.roomHierarchy = null;
+  state.roomPolicy = null;
+  state.policyAck = null;
+  state.policyWarning = null;
   state.meInfo = null;
   state.lastOverviewAt = 0;
   state.mobilePane = "rooms";
@@ -994,7 +1004,8 @@ function storeRoster(roomId, members) {
 }
 
 function profileWithAvatar(p) {
-  return p ? { ...p, avatarUrl: state.avatarUrls.get(p.avatar_rev) } : null;
+  // v2.17.0: 참가자 칩이 '규정 v1.2.0 확인/미확인'을 그릴 수 있게 방의 정본 버전을 함께 붙인다.
+  return p ? { ...p, avatarUrl: state.avatarUrls.get(p.avatar_rev), policy_current_version: state.roomPolicy?.version ?? null } : null;
 }
 
 function loadRosterAvatars(roomId, members, spaceKey, participantKey = null) {
@@ -1183,6 +1194,12 @@ function resetRoomView(roomId) {
   state.guideOpen = false;
   state.guideEditing = false;
   state.roomHierarchy = null;
+  state.roomPolicy = null;
+  state.policyAck = null;
+  state.policyWarning = null;
+  state.policyOpen = false;
+  state.policyEditing = false;
+  state.policyError = "";
   // 방을 바꾸면 현황판·카드 화면 상태도 비운다(고치던 글자가 다음 방으로 넘어가지 않게).
   state.roomBoard = null;
   state.canEditBoard = false;
@@ -1268,6 +1285,11 @@ async function pollCurrentRoom(initial = false, refreshOverview = false) {
       : null;
     if (!state.roomGuide) state.guideEditing = false;
     state.roomHierarchy = msgData.room?.hierarchy ?? null;
+    // v2.17.0: 규정 정본과 내 확인(ack) 상태, 미확인 경고 문장.
+    state.roomPolicy = msgData.room?.policy ?? null;
+    state.policyAck = msgData.me?.policy_ack ?? null;
+    state.policyWarning = msgData.policy_warning ?? null;
+    if (!state.roomPolicy && !state.policyEditing) state.policyOpen = false;
     // v1 2단계: 현황판·내 카드는 메시지 응답에 함께 실려 온다(권한은 서버 판단을 그대로 쓴다).
     state.roomBoard = msgData.room?.board ?? null;
     state.canEditBoard = msgData.me?.can_edit_board === true;
@@ -1542,6 +1564,7 @@ function syncDynamicConversationUI(newMessages = []) {
 function renderChatBanners() {
   renderPinnedNotice();
   renderHierarchyStrip();
+  if (!state.policyEditing) renderPolicyStrip();
   // 현황판·지침을 고치는 중에는 다시 그리지 않는다(폴링이 입력 중인 글자를 지우지 않게).
   if (!state.boardEditing) renderRoomBoard();
   if (!state.guideEditing) renderRoomGuide();
@@ -2114,6 +2137,134 @@ function renderHierarchyStrip() {
   );
 }
 
+/* =========================================================================
+   v2.17.0 방 규정(정본) 버전 자동 인식
+   ========================================================================= */
+/**
+ * 방 상단 `📜 규정 v1.2.0` 줄: 모두 읽고, 미확인·새 규정이면 경고를 함께 보여 준다.
+ * 참가자(비서) 화면에서는 '규정 확인'으로 ack를 바로 남길 수 있다. 정본 수정은 대화 설정의 방장 전용 칸에서 한다.
+ */
+function renderPolicyStrip() {
+  const slot = document.getElementById("policy-strip-slot");
+  if (!slot) return;
+  clearNode(slot);
+  const policy = state.roomPolicy;
+  if (!policy) return;
+  const ack = state.policyAck;
+  // 내 확인(ack)은 참가자(비서)의 몫이라 참가자 화면에서만 보여 준다. 주인 화면은 정본 정보와 설정 안내만.
+  const isGuest = state.route === "guest";
+  const needs = isGuest && ack?.needs_acknowledgement === true;
+  const open = state.policyOpen;
+  // v2.18.0: 주인·방장이 대신 기록한 대행 확인이면 대행자와 시각을 함께 보여 준다.
+  const ackBy = ack?.acknowledged_by || null;
+  const ackWhen = ack?.acknowledged_at ? `${formatDateLabel(ack.acknowledged_at)} ${formatTime(ack.acknowledged_at)}` : "";
+  const ackPhrase = ack?.acknowledged_version
+    ? (ackBy
+        ? `${ack.acknowledged_version} 대행 확인(${ackBy}${ackWhen ? `, ${ackWhen}` : ""})`
+        : `${ack.acknowledged_version} 확인`)
+    : "";
+  const statusText = !isGuest
+    ? null
+    : ack?.status === "confirmed"
+      ? `내 확인: ${ackPhrase}`
+      : ack?.acknowledged_version
+        ? `내 확인: ${ackPhrase} → ${policy.version} 확인 필요`
+        : "내 확인: 미확인";
+
+  const ackButton = isGuest && needs
+    ? el("button", {
+        type: "button",
+        className: "mini-action-btn policy-ack-btn",
+        onClick: async (event) => {
+          const button = event.currentTarget;
+          const roomId = state.guestRoomId;
+          const view = state.roomGen;
+          button.disabled = true;
+          button.textContent = "확인 기록 중…";
+          try {
+            const result = await apiRequest(`/r/${encodeURIComponent(roomId)}/policy/ack`, {
+              method: "POST",
+              participantKey: getRoomKey(roomId),
+              body: { version: policy.version },
+            });
+            if (view === state.roomGen && result?.acknowledged_version) {
+              state.policyAck = {
+                ...(state.policyAck || {}),
+                current_version: policy.version,
+                acknowledged_version: result.acknowledged_version,
+                acknowledged_at: result.acknowledged_at,
+                acknowledged_by: result.acknowledged_by ?? null,
+                proxy_acknowledged: Boolean(result.proxy_acknowledged),
+                status: "confirmed",
+                needs_acknowledgement: false,
+              };
+              state.policyWarning = null;
+              state.policyError = "";
+            }
+          } catch (err) {
+            state.policyError = errorMessage(err);
+          }
+          renderPolicyStrip();
+        },
+      }, "규정 확인")
+    : null;
+
+  const head = el(
+    "div",
+    { className: `policy-strip${needs ? " needs-ack" : ""}` },
+    el("span", { className: "policy-strip-badge", text: `📜 규정 ${policy.version}` }),
+    policy.effective_date ? el("span", { className: "policy-strip-date", text: `시행일 ${policy.effective_date}` }) : null,
+    statusText ? el("span", { className: "policy-strip-status", text: statusText }) : null,
+    ackButton,
+    policy.url
+      ? el("a", {
+          className: "link-nav", href: policy.url, target: "_blank", rel: "noopener noreferrer",
+          onClick: (e) => e.stopPropagation(), text: "정본 열기 ↗",
+        })
+      : null,
+    el("button", {
+      type: "button",
+      className: "mini-action-btn",
+      "aria-expanded": String(open),
+      onClick: () => {
+        state.policyOpen = !open;
+        renderPolicyStrip();
+      },
+    }, open ? "접기" : "자세히"),
+  );
+
+  const body = open
+    ? el(
+        "div",
+        { className: "policy-strip-body" },
+        policy.note ? el("p", { className: "policy-note", text: `적용기준: ${policy.note}` }) : null,
+        needs ? el("p", { className: "policy-warning", role: "alert", text: state.policyWarning || "새 규정을 확인해야 합니다." }) : null,
+        !needs && ack?.acknowledged_at
+          ? el("p", {
+              className: "field-hint",
+              text: `${ackBy ? `마지막 규정 확인(대행자 ${ackBy})` : "마지막 규정 확인"}: ${ackWhen}`,
+            })
+          : null,
+        isGuest && needs
+          ? el("p", {
+              className: "field-hint",
+              text: "비서는 읽기 응답의 ⚠️ 알림을 보고 확인(ack)한 뒤 [확인]으로 보고합니다. 화면에서도 '규정 확인'을 누르면 이 기기의 참가자로 기록됩니다.",
+            })
+          : null,
+        !isGuest
+          ? el("p", {
+              className: "field-hint",
+              text: "규정을 바꾸거나 비서별 확인 상태를 보려면 대화 설정 → 방 규정(정본) 버전을 여세요.",
+            })
+          : null,
+      )
+    : null;
+
+  const wrap = el("div", { className: "room-policy" }, head, body);
+  if (state.policyError) wrap.append(el("p", { className: "composer-feedback", role: "alert", text: state.policyError }));
+  slot.appendChild(wrap);
+}
+
 function renderStatusSlot(slot) {
   clearNode(slot);
   if (!state.statusBanner) return;
@@ -2646,10 +2797,17 @@ function buildQuestionStatus(message, isGuest) {
     .sort((a, b) => (a.step ?? 0) - (b.step ?? 0));
   if (!targets.length) return null;
   const chips = el("div", { className: "question-chips", "aria-label": "질문별 답변 상태" });
+  const nowSec = nowSeconds();
+  const pendingAge = (askedAt) => {
+    const minutes = Math.max(0, Math.floor((nowSec - askedAt) / 60));
+    if (minutes < 10) return "";
+    return minutes < 60 ? ` ${minutes}분` : ` ${Math.floor(minutes / 60)}시간`;
+  };
   for (const target of targets) {
     const done = target.answered_at !== null;
     const waiting = target.step > 1 && targets.some((p) => p.step < target.step && p.reply_id === null);
-    const text = done ? `답변 완료 · ${target.answered_at - target.asked_at}초` : waiting ? "앞 답변 대기" : "답변 대기";
+    const text = done ? `답변 완료 · ${target.answered_at - target.asked_at}초` :
+      waiting ? "앞 답변 대기" : `답변 대기${pendingAge(target.asked_at)}`;
     const label = `${target.step ? `${target.step}. ` : ""}${target.participant_name}`;
     chips.append(el("span", { className: done ? "chip chip-connected" : "chip", text: `${label} · ${text}` }));
     const participant = currentParticipants().find((p) => p.participant_id === target.participant_id);
@@ -2712,6 +2870,7 @@ function renderDesktopMembersList(box) {
             replyBadge ? el("span", { className: `chip chip-reply-mode${p.reply_mode === "paused" ? " is-paused" : ""}`, text: replyBadge }) : null,
             isChiefParticipant(p) ? el("span", { className: "chip chip-chief", text: "👑 방장" }) : null,
             hierarchyBadgeText(p) ? el("span", { className: "chip chip-rank", text: `[${hierarchyBadgeText(p)}]` }) : null,
+            policyAckChip(profileWithAvatar(p)),
             el("span", { className: st.chipClass, text: st.chipText }),
           ),
           el("span", {
@@ -2984,6 +3143,16 @@ async function openSpaceSettings(trigger) {
   renderApp();
 }
 
+/** v2.17.0: 이 화면에서 규정 정본을 고칠 수 있는가(주인 화면=주인, 참가자 화면=그 방의 방장). */
+function canManagePolicyHere(isGuest) {
+  if (!isGuest) return true;
+  const meId = state.guestMeta.meId;
+  if (!meId) return false;
+  const chiefId = currentHierarchy()?.chief_participant_id ?? null;
+  if (chiefId) return chiefId === meId;
+  return currentParticipants().some((p) => p.is_owner && p.participant_id === meId);
+}
+
 function buildChatSettingsButton(isGuest, label = "채팅 설정", extraClass = "") {
   return el("button", { type: "button", className: `icon-btn${extraClass ? " " + extraClass : ""}`, "aria-label": label, title: label,
     onClick: (event) => {
@@ -2998,6 +3167,22 @@ function buildChatSettingsButton(isGuest, label = "채팅 설정", extraClass = 
         ownerName: owner?.name,
         hierarchy: currentHierarchy(),
         hierarchyMembers: currentParticipants().filter((p) => p.kind === "assistant" && !p.revoked && !p.is_owner),
+        // v2.17.0: 방 규정 정본과 참가자별 확인 상태(방장·공간 주인만 저장).
+        policy: state.roomPolicy,
+        policyMembers: currentParticipants().filter((p) => !p.revoked),
+        onSavePolicy: canManagePolicyHere(isGuest) ? async (payload) => {
+          if (!valid()) throw new Error("room changed");
+          const result = await apiRequest(
+            isGuest ? `/r/${encodeURIComponent(roomId)}/policy` : `/api/rooms/${encodeURIComponent(roomId)}/policy`,
+            { method: "PATCH", spaceKey: isGuest ? undefined : getSpaceKey(), participantKey: isGuest ? getRoomKey(roomId) : undefined, body: payload },
+          );
+          if (!valid()) return result;
+          state.roomPolicy = result?.policy ?? null;
+          state.policyError = "";
+          syncDynamicConversationUI();
+          await pollCurrentRoom(false, true);
+          return result;
+        } : null,
         // v1 2단계: 내 카드(참가자 본인만). 손님 화면에서 참가자 열쇠로 저장한다.
         myCard: state.myCard,
         onSaveMyCard: isGuest ? async (payload) => {
@@ -3435,6 +3620,9 @@ function buildSpacePolicy(me, statusNote, postsUsage) {
       .map(([value, text]) => el("option", { value, text })));
   const daysValue = (days) => days === null ? "permanent" : String(days ?? 30);
   retention.value = daysValue(me?.retention_days);
+  // 미응답 재알림·보조 호출 훅(선택). 저장된 주소는 가린 형태로만 보여 준다.
+  const escalation = el("input", { id: "space-escalation", type: "url", className: "input", autocomplete: "off",
+    placeholder: "https://example.com/mailbox-hook", value: "" });
   const save = el("button", { type: "submit", className: "btn" }, "공간 정책 저장");
   return el("section", { className: "settings-card" },
     el("h2", { text: "공간 상한과 보관 기간" }),
@@ -3451,6 +3639,7 @@ function buildSpacePolicy(me, statusNote, postsUsage) {
           room_limit: rooms.valueAsNumber, participant_limit: people.valueAsNumber, retention_days: after,
           ...(posts.disabled ? {} : { daily_post_limit: posts.valueAsNumber }),
           ...(shorter ? { confirm: "보관 기간 단축" } : {}),
+          ...(escalation.value.trim() ? { escalation_url: escalation.value.trim() } : {}),
         } });
         if (session !== state.sessionGen) return;
         state.meInfo = { ...state.meInfo, ...updated, limits: { ...state.meInfo?.limits,
@@ -3470,9 +3659,158 @@ function buildSpacePolicy(me, statusNote, postsUsage) {
       el("label", { for: "space-room-limit", text: "공간당 방 상한 (1–30)" }), rooms,
       el("label", { for: "space-participant-limit", text: "방당 인원 상한 (1–50)" }), people,
       el("label", { for: "space-daily-post-limit", text: `공간당 하루 글 상한 (1–${maxPosts})` }), posts,
-      el("label", { for: "space-retention", text: "글 보관 기간" }), retention, save,
+      el("label", { for: "space-retention", text: "글 보관 기간" }), retention,
+      el("label", { for: "space-escalation", text: "미응답 재알림 훅 (선택)" }), escalation,
+      el("span", { className: "field-hint", text: me?.escalation_masked
+        ? `현재 연결됨: ${me.escalation_masked}`
+        : "답이 없는 호출이 30분 넘으면 명단을 이 주소로 한 번 더 보냅니다. 메일·문자로 바꿔 보내려면 Apps Script 같은 릴레이 주소를 넣으세요." }),
+      me?.escalation_masked ? el("button", { type: "button", className: "btn", onClick: async () => {
+        try {
+          const result = await apiRequest("/api/me", { method: "PATCH", spaceKey: getSpaceKey(), body: { escalation_url: null } });
+          state.meInfo = { ...state.meInfo, escalation_masked: result?.escalation_masked ?? null };
+          escalation.value = "";
+          statusNote.textContent = "미응답 재알림 훅을 지웠습니다.";
+        } catch (err) {
+          statusNote.textContent = errorMessage(err);
+        }
+      } }, "재알림 훅 지우기") : null,
+      save,
       statusNote,
     ));
+}
+
+/* ----------------------------------------------------------------
+   내 열쇠·초대코드 확인 (2026-12-16)
+   - 새로 발급하지 않고, 지금 쓰는 열쇠 링크를 이 기기에 저장된 값에서 바로 보여 준다.
+   - 초대 코드는 서버 목록(GET /api/invites)으로 확인한다. 봉인 사본이 남아 있는 코드만 원문이 보인다.
+     (이 기능 전에 발급한 코드는 해시만 저장되어 원문 복원이 불가능하다.)
+   ---------------------------------------------------------------- */
+function inviteStatusText(entry) {
+  if (entry?.active) return "사용 가능";
+  if (Number(entry?.used) >= Number(entry?.max_uses)) return "사용됨";
+  return "만료됨";
+}
+
+function buildInviteCodeViewer(statusNote) {
+  const spaceKey = getSpaceKey();
+  const link = spaceKey ? `${window.location.origin}/app#k=${encodeURIComponent(spaceKey)}` : "";
+  const keySlot = el("div", { className: "doc-list" });
+  const listSlot = el("div", { className: "doc-list" });
+  const listStatus = el("p", { className: "field-hint", role: "status", "aria-live": "polite" });
+
+  const showKeyBtn = el(
+    "button",
+    {
+      type: "button",
+      className: "btn",
+      onClick: async () => {
+        if (!link) {
+          listStatus.textContent = "이 기기에 저장된 열쇠가 없습니다. 열쇠 링크로 다시 들어오면 이 화면에서 확인할 수 있습니다.";
+          return;
+        }
+        keySlot.replaceChildren(
+          el("div", { className: "key-box", text: link }),
+          el(
+            "button",
+            {
+              type: "button",
+              className: "btn",
+              onClick: async () => {
+                await navigator.clipboard?.writeText(link).catch(() => {});
+                statusNote.textContent = "내 열쇠 링크를 복사했습니다.";
+              },
+            },
+            icon("copy", "icon-sm"),
+            "내 열쇠 링크 복사",
+          ),
+        );
+      },
+    },
+    "이 기기에 저장된 내 열쇠 링크 보기",
+  );
+
+  const checkBtn = el(
+    "button",
+    {
+      type: "button",
+      className: "btn btn-primary",
+      onClick: async () => {
+        checkBtn.disabled = true;
+        listStatus.textContent = "초대 코드를 확인하는 중…";
+        try {
+          const res = await apiRequest("/api/invites", { spaceKey: getSpaceKey() });
+          const codes = Array.isArray(res?.codes) ? res.codes : [];
+          if (!codes.length) {
+            listSlot.replaceChildren();
+            listStatus.textContent = "아직 발급한 초대 코드가 없습니다. 아래 '초대 코드 발급'으로 만들 수 있습니다.";
+            return;
+          }
+          listSlot.replaceChildren(
+            ...codes.map((entry) => {
+              const when = `만든 때 ${formatDateLabel(entry.created_at)} ${formatTime(entry.created_at)}`;
+              const validity = entry.active
+                ? ` · ${formatDateLabel(entry.expires_at)} ${formatTime(entry.expires_at)}까지`
+                : "";
+              const row = el(
+                "div",
+                { className: "field" },
+                el("strong", { text: inviteStatusText(entry) }),
+                el("span", { className: "field-hint", text: ` · ${when}${validity} · ${entry.used}/${entry.max_uses}회 사용` }),
+              );
+              if (typeof entry.code === "string" && entry.code) {
+                row.append(
+                  el("div", { className: "key-box", text: entry.code }),
+                  el(
+                    "button",
+                    {
+                      type: "button",
+                      className: "btn",
+                      onClick: async () => {
+                        await navigator.clipboard?.writeText(entry.code).catch(() => {});
+                        statusNote.textContent = "초대 코드를 복사했습니다.";
+                      },
+                    },
+                    icon("copy", "icon-sm"),
+                    "코드 복사",
+                  ),
+                );
+              } else {
+                row.append(el("p", {
+                  className: "field-hint",
+                  text: "보안을 위해 원문은 저장하지 않고 해시만 남긴 예전 코드라 다시 볼 수 없습니다. 새로 발급한 코드부터는 이 화면에서 계속 확인할 수 있습니다.",
+                }));
+              }
+              return row;
+            }),
+          );
+          listStatus.textContent = res?.recoverable === false
+            ? "예전 코드는 원문이 남아 있지 않습니다. 새로 발급한 코드는 여기서 다시 볼 수 있습니다."
+            : "최근 초대 코드입니다. 24시간 안에 한 번만 쓸 수 있습니다.";
+        } catch (err) {
+          listStatus.textContent = err?.code === "forbidden" || err?.status === 403
+            ? "이 공간에서는 초대 코드를 확인할 수 없습니다."
+            : "초대 코드를 확인하지 못했습니다. 잠시 뒤 다시 시도하세요.";
+        } finally {
+          checkBtn.disabled = false;
+        }
+      },
+    },
+    "내 초대코드 확인",
+  );
+
+  return el(
+    "section",
+    { className: "settings-card" },
+    el("h2", { text: "내 열쇠·초대코드 확인" }),
+    el("p", {
+      className: "field-hint",
+      text: "새로 발급하지 않고 지금 쓰는 열쇠와 초대 코드를 확인합니다. 이 화면은 공간 열쇠를 가진 본인만 볼 수 있습니다.",
+    }),
+    el("div", { className: "action-row" }, showKeyBtn, checkBtn),
+    keySlot,
+    listSlot,
+    listStatus,
+  );
 }
 
 function buildSettingsPane() {
@@ -3775,6 +4113,7 @@ function buildSettingsPane() {
         onceResultSlot,
         statusNote,
       ),
+      buildInviteCodeViewer(statusNote),
       el(
         "section",
         { className: "settings-card" },
@@ -4146,6 +4485,7 @@ function renderOwnerApp() {
         : null,
     ),
     room ? buildChatTrustNotice() : null,
+    el("div", { id: "policy-strip-slot", className: "policy-slot" }),
     el("div", { id: "hierarchy-strip-slot", className: "hierarchy-slot" }),
     el("div", { id: "room-board-slot", className: "guide-slot" }),
     el("div", { id: "room-tasks-slot", className: "guide-slot" }),
@@ -4394,6 +4734,7 @@ function renderGuestRoomApp() {
       ),
     ),
     buildChatTrustNotice(),
+    el("div", { id: "policy-strip-slot", className: "policy-slot" }),
     el("div", { id: "hierarchy-strip-slot", className: "hierarchy-slot" }),
     el("div", { id: "room-board-slot", className: "guide-slot" }),
     el("div", { id: "room-tasks-slot", className: "guide-slot" }),

@@ -100,14 +100,20 @@ export const LIMITS: Record<string, [number, number]> = {
   image_upload: [2, 60], // successful attachments per participant
   card: [6, 60], // 본인 카드 등록·수정(2단계)
   board: [6, 60], // 현황판 수정(2단계)
+  policy: [6, 60], // 방 규정 정본 설정·변경(v2.16.0)
+  policy_ack: [12, 60], // 비서 규정 확인(ack)(v2.16.0)
   task: [20, 60], // 작업 맡기·풀기·상태 변경(3단계)
   auth_fail: [30, 60], // per source address (hashed)
   auth_fail_day: [300, 86400], // also bound one source’s daily reserve
-  space: [60, 60],
+  space: [240, 60], // 공간 전체 분당 요청 상한(v2.18.1: 60→240)
   space_day: [10_000, 86400],
   admin: [60, 60], // per owner
   // 공개 신호 주소(로그인 없음): D1 이 아니라 프로세스 메모리에서 세는 창이다(src/signal.ts).
-  // 비서 여러 명이 1분에 한 번 묻는 정상 폴링에는 넉넉하고, 주소를 훑는 요청은 1분에 60번에서 막힌다.
-  signal: [60, 60], // per source address (hashed)
-  signal_token: [120, 60], // per signal token (hashed)
+  // 비서 여러 명이 1분에 한 번 묻는 정상 폴링에는 넉넉하고, 주소를 훑는 요청은 1분에 180번에서 막힌다(v2.18.1: 60→180).
+  signal: [180, 60], // per source address (hashed)
+  signal_token: [240, 60], // per signal token (hashed)(v2.18.1: 120→240)
+  // 최소 메시지 배치 ACK(v2.19.0): D1 이 아니라 프로세스 메모리에서 세는 창이다(src/ack.ts).
+  // 정상 감시기(비서 몇 명이 분 단위로 확인)에는 넉넉하고, 반복 POST 남용은 여기서 막는다.
+  ack: [120, 60], // per participant
+  ack_source: [300, 60], // per source address (hashed)
 };

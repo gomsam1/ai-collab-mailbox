@@ -1,5 +1,5 @@
-import { assistantDefault, DEFAULT_INTERVAL_MINUTES } from "./assistant-defaults.js?v=2.14.0";
-export { DEFAULT_INTERVAL_MINUTES, INTERVAL_PRESETS } from "./assistant-defaults.js?v=2.14.0";
+import { assistantDefault, DEFAULT_INTERVAL_MINUTES } from "./assistant-defaults.js?v=2.18.1";
+export { DEFAULT_INTERVAL_MINUTES, INTERVAL_PRESETS } from "./assistant-defaults.js?v=2.18.1";
 
 // 브랜드 상수·한도·참가자 종류·검증 규칙 (src/brand.ts 및 src/policy.ts 정합)
 
@@ -13,7 +13,7 @@ export const SPACE_LIMITS = Object.freeze({
   message_bytes: 4096,
   max_chars: 2000,
   retention_days: 30,
-  assistant_read_seconds: 30,
+  assistant_read_seconds: 10,
 });
 
 export const RETENTION_SECONDS = SPACE_LIMITS.retention_days * 86400;
@@ -105,6 +105,15 @@ export const PARTICIPANT_KINDS = [
     avatarSrc: "/assets/assistants/hark.webp",
     iconName: null,
     usageHint: "하크는 외부 방 자동 접속 대신 '⇄ 답 옮기기(직접 붙여넣기)' 전용입니다. 붙여넣은 답은 자동 확인 시각으로 기록되지 않습니다.",
+  },
+  {
+    id: "bird",
+    kind: "assistant",
+    ai_type: "bird",
+    label: "버드",
+    avatarSrc: "/assets/assistants/bird.webp",
+    iconName: null,
+    usageHint: "버드는 모바일 앱 전용이라 외부 방 자동 접속 대신 '⇄ 답 옮기기(직접 붙여넣기)' 전용입니다.",
   },
   {
     id: "vooy",
@@ -267,7 +276,7 @@ export function sortParticipantKindsByUsage({
 export const ERROR_MESSAGES = {
   unauthorized: "열쇠가 없거나 만료되었습니다. 저장한 열쇠 링크로 다시 열어 주세요.",
   forbidden: "이 열쇠로는 접근할 수 없거나 사람 확인에 실패했습니다.",
-  rate_limited: "빈 확인 반복 제한(30초) 또는 요청 한도에 걸렸습니다. 잠시 뒤에 다시 시도해 주세요.",
+  rate_limited: "빈 확인 반복 제한(10초) 또는 요청 한도에 걸렸습니다. 잠시 뒤에 다시 시도해 주세요.",
   quota: "공간의 방, 참가자 또는 일일 글 상한에 도달했습니다.",
   space_operation_quota: "이 작업 한 건이 공간의 하루 처리 한도를 넘습니다. 참가자 폐기는 나눠서 진행하고, 큰 방 삭제는 운영자에게 문의해 주세요.",
   space_posts_quota: "이 공간의 하루 글 상한에 도달했습니다. 한국 시각 오전 9시 이후 다시 시도해 주세요.",

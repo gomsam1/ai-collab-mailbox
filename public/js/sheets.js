@@ -1,5 +1,5 @@
-import { createImagePicker } from "./images.js?v=2.14.0";
-import { assistantDefault } from "./assistant-defaults.js?v=2.14.0";
+import { createImagePicker } from "./images.js?v=2.18.1";
+import { assistantDefault } from "./assistant-defaults.js?v=2.18.1";
 // 시트·모달 화면 모음 (화면 6 참가자 넣기, 화면 7 참가자 상세·재발급, 답 옮기기, 새 방·방 수정)
 // - 보안 수칙 4: 참가자 추가 창과 재발급 창을 열 때마다 전달 방식을 기본값 '헤더(header)'로 초기화
 // - 보안 수칙 6: 연결 상태(created / connected / last_seen)는 추측하지 않고 서버가 준 status 값만 표시
@@ -16,8 +16,8 @@ import {
   validateIntervalMinutesInput,
   validateMessageInput,
   validateNameInput,
-} from "./constants.js?v=2.14.0";
-import { AVATAR_PRESETS, PARTICIPANT_FILTERS, avatarThumbnail, participantNotes, participantRole, participantRoleLabel } from "./participant-avatar.js?v=2.14.0";
+} from "./constants.js?v=2.18.1";
+import { AVATAR_PRESETS, PARTICIPANT_FILTERS, avatarThumbnail, participantNotes, participantRole, participantRoleLabel, policyAckChip } from "./participant-avatar.js?v=2.18.1";
 import {
   appendNodes,
   buildAvatar,
@@ -30,8 +30,8 @@ import {
   formatAgo,
   icon,
   resolveLastCheckedSeconds,
-} from "./dom.js?v=2.14.0";
-import { getKindUsageCounts, recordKindUsage } from "./keystore.js?v=2.14.0";
+} from "./dom.js?v=2.18.1";
+import { getKindUsageCounts, recordKindUsage } from "./keystore.js?v=2.18.1";
 
 /** 서버가 돌려준 status 값만으로 3단계 표시 정보를 만든다(클라이언트 추측 금지) */
 export function serverParticipantStatus(p) {
@@ -82,7 +82,7 @@ export function serverParticipantStatus(p) {
       stage: 1,
       chipText: "⇄ 답 옮기기",
       chipClass: "chip",
-      detailText: "하크는 직접 붙여넣기로 답을 옮기며 자동 접속·최근 확인으로 기록되지 않습니다.",
+      detailText: `${meta.label}는 직접 붙여넣기로 답을 옮기며 자동 접속·최근 확인으로 기록되지 않습니다.`,
       lastSec: null,
     };
   }
@@ -333,13 +333,15 @@ function buildIntervalControl({ selectId, customInputId, initialMinutes = DEFAUL
   };
 }
 
-/** 1회성 연결 문구·초대 링크·하크 안내 표시 뷰 (닫으면 클로저 변수 즉시 null 처리) */
+/** 1회성 연결 문구·초대 링크·수동(답 옮기기) 안내 표시 뷰 (닫으면 클로저 변수 즉시 null 처리) */
 function renderOnceCredentialView(
   bodyBox,
   { participantId, participantName, kind, aiType, delivery, rawText, onOpenRelay, onDone },
 ) {
   let secretText = String(rawText || "");
-  const isHark = aiType === "hark";
+  // 수동 '답 옮기기' 전용 비서 — 하크와 버드는 외부 방 주소를 열 수 없다.
+  const isManual = aiType === "hark" || aiType === "bird";
+  const manualLabel = aiType === "bird" ? "버드" : "하크";
   clearNode(bodyBox);
 
   const statusLine = el("p", { className: "field-hint", role: "status", "aria-live": "polite" });
@@ -349,13 +351,13 @@ function renderOnceCredentialView(
     "button",
     {
       type: "button",
-      className: isHark ? "btn btn-block" : "btn btn-primary btn-block",
+      className: isManual ? "btn btn-block" : "btn btn-primary btn-block",
       onClick: async () => {
         if (!secretText) return;
         try {
           await navigator.clipboard.writeText(secretText);
-          statusLine.textContent = isHark
-            ? "하크용 답 옮기기 안내를 복사했습니다."
+          statusLine.textContent = isManual
+            ? `${manualLabel}용 답 옮기기 안내를 복사했습니다.`
             : "클립보드에 복사했습니다. 대상 대화창에 바로 붙여 넣으세요.";
         } catch {
           statusLine.textContent = "자동 복사가 제한되었습니다. 아래 상자의 문구를 길게 눌러 직접 복사하세요.";
@@ -365,19 +367,19 @@ function renderOnceCredentialView(
     icon("copy"),
     kind === "human"
       ? "초대 링크 복사"
-      : isHark
-        ? "하크 안내 문구 복사"
+      : isManual
+        ? `${manualLabel} 안내 문구 복사`
         : "연결 문구 복사",
   );
 
-  const warnBanner = isHark
+  const warnBanner = isManual
     ? el(
         "div",
         { className: "banner banner-accent" },
         el(
           "span",
           {
-            text: "하크 자리가 준비되었습니다. 외부 주소 자동 접속 없이 대화창의 [AI 답 옮기기]로 최근 대화를 복사해 하크의 답을 직접 붙여 넣어 주세요.",
+            text: `${manualLabel} 자리가 준비되었습니다. 외부 주소 자동 접속 없이 대화창의 [AI 답 옮기기]로 최근 대화를 복사해 ${manualLabel}의 답을 직접 붙여 넣어 주세요.`,
           },
         ),
       )
@@ -393,7 +395,7 @@ function renderOnceCredentialView(
       );
 
   const deliveryNote =
-    kind === "assistant" && !isHark && delivery === "get"
+    kind === "assistant" && !isManual && delivery === "get"
       ? el(
           "div",
           { className: "banner banner-danger" },
@@ -407,7 +409,7 @@ function renderOnceCredentialView(
       : null;
 
   const openRelayBtn =
-    isHark && typeof onOpenRelay === "function"
+    isManual && typeof onOpenRelay === "function"
       ? el(
           "button",
           {
@@ -420,7 +422,7 @@ function renderOnceCredentialView(
             },
           },
           icon("relay", "icon-sm"),
-          "⇄ 바로 하크 답 옮기기 열기",
+          `⇄ 바로 ${manualLabel} 답 옮기기 열기`,
         )
       : null;
 
@@ -528,12 +530,11 @@ export function openAddParticipantSheet(
       });
 
       const deliverySection = el("div", { className: "field" });
-      const harkManualBanner = el(
+      const manualBannerText = el("span", { text: "하크는 [답 옮기기]로 직접 붙여넣어 씁니다." });
+      const manualBanner = el(
         "div",
         { className: "banner banner-accent", hidden: true },
-        el("span", {
-          text: "하크는 [답 옮기기]로 직접 붙여넣어 씁니다.",
-        }),
+        manualBannerText,
       );
 
       const intervalControl = buildIntervalControl({
@@ -774,14 +775,20 @@ export function openAddParticipantSheet(
 
       function syncFormByKind() {
         const isAssistant = selectedKind.kind === "assistant";
-        const isHark = Boolean(selectedKind.manualRelayOnly);
-        harkManualBanner.hidden = !isHark;
-        deliverySection.hidden = !isAssistant || isHark;
-        intervalSection.hidden = !isAssistant || isHark;
-        replySection.hidden = !isAssistant || isHark;
-        webhookSection.hidden = !isAssistant || isHark;
-        apiSection.hidden = !isAssistant || isHark;
-        rememberSection.hidden = !isAssistant || isHark || !onRememberDefault;
+        // 수동 '답 옮기기' 전용(하크·버드): 연결 방식·주기·웹훅 입력을 숨긴다.
+        const isManual = Boolean(selectedKind.manualRelayOnly);
+        manualBanner.hidden = !isManual;
+        if (isManual) {
+          manualBannerText.textContent = selectedKind.ai_type === "bird"
+            ? "버드는 모바일 앱 전용이라 [답 옮기기]로 직접 붙여넣어 씁니다."
+            : "하크는 [답 옮기기]로 직접 붙여넣어 씁니다.";
+        }
+        deliverySection.hidden = !isAssistant || isManual;
+        intervalSection.hidden = !isAssistant || isManual;
+        replySection.hidden = !isAssistant || isManual;
+        webhookSection.hidden = !isAssistant || isManual;
+        apiSection.hidden = !isAssistant || isManual;
+        rememberSection.hidden = !isAssistant || isManual || !onRememberDefault;
         syncDeliveryUI();
       }
 
@@ -924,7 +931,7 @@ export function openAddParticipantSheet(
           el("span", { className: "field-label", text: "종류 선택 (자주 쓰는 비서 우선)" }),
           kindGrid,
         ),
-        harkManualBanner,
+        manualBanner,
         deliverySection,
         intervalSection,
         replySection,
@@ -1107,6 +1114,7 @@ export function openParticipantDetailSheet(
             participant.api_provider
               ? el("span", { className: "chip chip-connected", text: "API " + (participant.api_base_url ? "커스텀" : participant.api_provider === "openai" ? "GPT" : participant.api_provider === "gemini" ? "Gemini" : "Claude") })
               : null,
+            policyAckChip(participant),
             statusChipNode,
           ),
           el("p", { className: "field-hint", text: st.detailText }),
@@ -1457,6 +1465,8 @@ export function openMobileMembersSheet(
                   ? el("span", { className: "chip chip-reply-mode", text: "멘션만" })
                   : null,
               onPickParticipant ? el("span", { className: st.chipClass, text: st.chipText }) : null,
+              // v2.17.0: 방 규정 정본을 확인(ack)했는지 참가자마다 보여 준다.
+              policyAckChip(p),
             ),
             el("span", { className: "member-row-sub", text: `${participantRoleLabel(p)} · ${meta.label}` }),
             participantNotes(p),
@@ -1586,7 +1596,7 @@ export function openRelaySheet(
         className: "textarea",
         rows: "5",
         maxlength: "2000",
-        placeholder: "AI(예: 하크·챗GPT·제미나이)에게서 받은 답을 여기에 붙여 넣으세요",
+        placeholder: "AI(예: 버드·하크·챗GPT·제미나이)에게서 받은 답을 여기에 붙여 넣으세요",
       });
 
       const errLine = el("p", { className: "composer-feedback", role: "alert", hidden: true });

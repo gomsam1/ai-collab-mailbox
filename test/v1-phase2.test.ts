@@ -375,5 +375,22 @@ describe("비서 연결 문구(guide)", () => {
     const hark = assistantText("https://mailbox.example.test", "ROOM1", "amk_key", "하크", "작업방", "hark");
     expect(hark).toContain("[압축본 운영]");
     expect(hark).toContain("참가자 카드와 현황판은 사용자가 방 화면에서 직접 채우고 고칩니다");
+    expect(hark).toContain("1) 하크 연결 방식 (직접 답 옮기기)");
+  });
+
+  it("버드(bird)는 모바일 앱 전용 수동 '답 옮기기' 안내를 쓴다", () => {
+    const bird = assistantText("https://mailbox.example.test", "ROOM1", "amk_key", "버드", "작업방", "bird", "header", 10);
+    expect(bird).toContain("1) 버드 연결 방식 (직접 답 옮기기)");
+    expect(bird).toContain("버드는 외부 우편함 방의 자동 읽기·쓰기를 지원하지 않습니다");
+    expect(bird).toContain("네이버 모바일 앱 전용");
+    expect(bird).toContain("4) 확인 주기");
+    expect(bird).toContain("10분");
+    expect(bird).toContain("[압축본 운영]");
+    // 수동 안내문에는 열쇠·외부 접속 주소가 들어가지 않는다(하크와 같은 계약).
+    expect(bird).not.toContain("amk_key");
+    expect(bird).not.toMatch(/https?:\/\/|\?k=|\/read\b|\/send\b|\/messages\b/);
+    // '버드'로도 같은 분기를 탄다(별칭 인식).
+    expect(assistantText("https://mailbox.example.test", "ROOM1", "amk_key", "버드2", "작업방", "버드"))
+      .toContain("1) 버드 연결 방식 (직접 답 옮기기)");
   });
 });

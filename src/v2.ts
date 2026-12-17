@@ -41,11 +41,11 @@ import { cleanName, cleanText, cleanField, isPreviewBot, LIMITS, Refused } from 
 import { CLOSED_ROOM_OWNER, historyStart, retentionCutoff, retentionGuard } from "./retention";
 import { rejectRecentlyDenied, rememberDenied } from "./auth-window";
 import { avatarFields, readAvatars } from "./avatars";
-import { requireSql, refusal } from "./transaction";
+import { policyAssert, requireSql, refusal } from "./transaction";
 import { spaceLimit, spaceRateError, spaceReadHeadroom, takeParticipantRead, takeSpaceLimit, type SpaceReadUsage } from "./traffic";
 import { imageUsageArgs, imageUsageLimits, imageUsageSql, imageUploadsOn, loadImage } from "./images";
 import { DASHBOARD_MAX_BYTES, dashboardRoute } from "./dashboard";
-import { issueInvite, mayIssueInvites } from "./invites";
+import { issueInvite, listInvites, mayIssueInvites } from "./invites";
 import { cleanWebhookUrl, maskedWebhookUrl } from "./webhooks";
 import { isApiProviderChoice, storedProvider, CUSTOM_API_CHOICE, type ApiProviderChoice } from "./agents";
 import { parseApiBaseUrl } from "./api-endpoints";
@@ -55,7 +55,10 @@ import { sealSecret } from "./secrets";
 import { hashSignalToken, newSignalToken } from "./signal";
 import { isExpired, statusOf } from "./message-meta";
 import { cleanLeaseHours, leaseHoursOf, messageTask, taskActionOf, TaskConflict } from "./tasks";
-import { listTasks, taskCommand, taskConflictResponse } from "./app";
+import { listTasks, taskCommand, taskConflictResponse, ackPolicy, policyHistory, policyView, savePolicy } from "./app";
+import {
+  canSetPolicy, policyOf, policyStatus, policyWarning, PolicyMismatch, POLICY_HISTORY_PAGE,
+} from "./room-policy";
 
 export async function serveAsset(request: Request, env: Env, url: URL) {
   // Credentials belong only on the API. Never forward headers, search or fragments to asset storage.
@@ -82,6 +85,9 @@ export async function serveAsset(request: Request, env: Env, url: URL) {
 
 export function apiError(e: unknown) {
   if (e instanceof TaskConflict) return taskConflictResponse(e, false);
+  if (e instanceof PolicyMismatch) {
+    return json({ error: "policy_version_mismatch", current_version: e.currentVersion }, 409);
+  }
   const reason = refusal(e);
   const code = reason?.code;
   const status: Record<string, number> = {
@@ -107,6 +113,9 @@ export function apiError(e: unknown) {
     task_taken: 409,
     task_closed: 409,
     task_lease_invalid: 400,
+    policy_invalid: 400,
+    policy_not_set: 400,
+    policy_version_mismatch: 409,
     question_ambiguous: 400,
     webhook_invalid: 400,
     image_invalid: 400,
@@ -207,6 +216,7 @@ async function messageActor(request: Request, env: Env, room: string, space?: Sp
     const owner = await env.DB.prepare(
       "SELECT p.*,r.name AS room_name,r.owner_id AS space_id,r.owner_id AS room_owner,r.image_revision,r.pinned_notice_id,r.guide_text,r.guide_updated_at," +
         " r.chief_participant_id,r.hierarchy_enabled,r.hierarchy_rules,r.board_text,r.board_updated_at,r.board_updated_by," +
+        " r.policy_version,r.policy_effective_date,r.policy_url,r.policy_note,r.policy_updated_at," +
         " r.active_within_min,r.idle_within_min,r.task_lease_hours," +
         " COALESCE((SELECT c.name FROM participants c WHERE c.id=r.chief_participant_id)," +
         " (SELECT o.name FROM participants o WHERE o.room_id=r.id AND o.is_owner=1)) AS chief_name" +
@@ -247,6 +257,8 @@ async function messages(request: Request, env: Env, url: URL, room: string, body
     const hierarchy = await loadHierarchy(env.DB, who, room);
     const leaseHours = leaseHoursOf(who.task_lease_hours);
     const now = nowSeconds();
+    const policy = policyOf(who);
+    const ackState = policyStatus(policy, who);
     return json({
       room: {
         id: room, name: who.room_name, image_revision: who.image_revision,
@@ -255,6 +267,8 @@ async function messages(request: Request, env: Env, url: URL, room: string, body
         guide_updated_at: who.guide_updated_at ?? null,
         hierarchy,
         board: boardFromRoom(who),
+        // v2.16.0: 방 규정 정본(비서가 읽기 응답만으로 최신 규정 버전을 안다).
+        policy,
         tasks: readMeta.tasks, task_total: readMeta.taskTotal, task_lease_hours: leaseHours,
       },
       retention_days: who.retention_days,
@@ -263,7 +277,11 @@ async function messages(request: Request, env: Env, url: URL, room: string, body
         id: who.id, name: who.name, kind: who.kind,
         is_designated_assistant: Number(who.is_designated_assistant ?? 0) === 1,
         can_view_cards: canManageRoom(who), can_edit_board: canManageRoom(who),
+        can_edit_policy: canSetPolicy(who),
+        policy_ack: ackState,
       },
+      // 미확인·새 규정이면 같은 문장을 JSON으로도 내려 화면·비서가 바로 쓴다.
+      policy_warning: policy && ackState.needs_acknowledgement ? policyWarning(policy, who) : null,
       notice: TRUST_NOTICE.join(" "),
       image_uploads: imageUploadsOn(env.IMAGE_UPLOADS),
       image_max_bytes: imageUsageLimits(env).image_max_bytes,
@@ -316,7 +334,7 @@ async function messages(request: Request, env: Env, url: URL, room: string, body
     { type: body.type, to: body.to, priority: body.priority, deadline: body.deadline, expires: body.expires, task: body.task },
   );
   afterSend(env, ctx, sent, env.PUBLIC_BASE_URL || url.origin);
-  return json({ ok: true, id: sent.id, handoff_stopped: sent.handoffStopped,
+  return json({ ok: true, id: sent.id, type: sent.type, handoff_stopped: sent.handoffStopped,
     ...(sent.priorityDowngraded ? { priority_downgraded: true } : {}) });
 }
 
@@ -327,17 +345,18 @@ async function mySpace(env: Env, space: Space, action: string, method: string, b
     const [, info, usage] = await db.batch<Record<string, unknown>>([
       guard,
       db.prepare("SELECT id AS space_id,plan,status,created_at,last_seen_at,room_limit,participant_limit,retention_days," +
-        "daily_post_limit,retention_rev AS retention_revision,assistant_defaults FROM spaces WHERE id=?").bind(id),
+        "daily_post_limit,retention_rev AS retention_revision,assistant_defaults,escalation_url FROM spaces WHERE id=?").bind(id),
       db
         .prepare("SELECT (SELECT COUNT(*) FROM rooms WHERE owner_id=?) AS rooms," + dayCount + " AS messages_today," +
           estimatedWrites + " AS service_write_estimate," + imageUsageSql)
         .bind(id, "space_posts", id, dayStart(), ...estimateBindings(dayStart()), ...imageUsageArgs(id)),
       db.prepare("UPDATE spaces SET last_seen_at=unixepoch() WHERE id=? AND last_seen_at<unixepoch()-60").bind(id),
     ]);
-    const { assistant_defaults, ...row } = info.results[0];
+    const { assistant_defaults, escalation_url, ...row } = info.results[0];
     const { service_write_estimate, ...spaceUsage } = usage.results[0];
     const estimate = Number(service_write_estimate);
-    return json({ ...row, can_issue_invites: await mayIssueInvites(env, id), assistant_defaults: JSON.parse(assistant_defaults as string), limits: {
+    return json({ ...row, escalation_masked: maskedWebhookUrl(escalation_url as string | null),
+      can_issue_invites: await mayIssueInvites(env, id), assistant_defaults: JSON.parse(assistant_defaults as string), limits: {
       ...SPACE_LIMITS, ...imageUsageLimits(env), rooms: row.room_limit, participants: row.participant_limit, retention_days: row.retention_days,
       messages_per_day: row.daily_post_limit, max_messages_per_day: MAX_DAILY_POST_LIMIT,
       max_rooms: MAX_ROOMS, max_participants: MAX_ROOM_PARTICIPANTS,
@@ -357,19 +376,26 @@ async function mySpace(env: Env, space: Space, action: string, method: string, b
     const posts = limit(body.daily_post_limit, MAX_DAILY_POST_LIMIT);
     const days = body.retention_days;
     if (days !== undefined && days !== null && days !== 7 && days !== 30 && days !== 90) throw new Refused("invalid");
-    if (rooms === null && people === null && posts === null && days === undefined) throw new Refused("invalid");
+    // 미응답 재알림·보조 호출 훅(선택): https 주소만, null 로 지울 수 있다.
+    const escalation = cleanWebhookUrl(body.escalation_url);
+    if (rooms === null && people === null && posts === null && days === undefined && escalation === undefined) {
+      throw new Refused("invalid");
+    }
     const [, updated] = await db.batch([
       guard,
       db.prepare("UPDATE spaces SET room_limit=COALESCE(?1,room_limit),participant_limit=COALESCE(?2,participant_limit)," +
         " daily_post_limit=COALESCE(?7,daily_post_limit)," +
+        " escalation_url=CASE WHEN ?8=1 THEN ?9 ELSE escalation_url END," +
         " retention_rev=CASE WHEN ?3=1 AND retention_days IS NOT ?4 THEN retention_rev+1 ELSE retention_rev END," +
         " retention_days=CASE WHEN ?3=1 THEN ?4 ELSE retention_days END WHERE id=?5" +
         " AND (?3=0 OR ?6=1 OR COALESCE(?4,91)>=COALESCE(retention_days,91))" +
-        " RETURNING room_limit,participant_limit,daily_post_limit,retention_days,retention_rev AS retention_revision",
-      ).bind(rooms, people, days === undefined ? 0 : 1, days ?? null, id, body.confirm === "보관 기간 단축" ? 1 : 0, posts),
+        " RETURNING room_limit,participant_limit,daily_post_limit,retention_days,retention_rev AS retention_revision,escalation_url",
+      ).bind(rooms, people, days === undefined ? 0 : 1, days ?? null, id, body.confirm === "보관 기간 단축" ? 1 : 0, posts,
+        escalation === undefined ? 0 : 1, escalation ?? null),
     ]);
     if (!updated.results.length) throw new Refused("invalid");
-    return json(updated.results[0]);
+    const { escalation_url, ...rest } = updated.results[0] as Record<string, unknown>;
+    return json({ ...rest, escalation_masked: maskedWebhookUrl(escalation_url as string | null) });
   }
   if (action === "me/assistant-defaults" && method === "PATCH") {
     const { ai_type, delivery } = body;
@@ -597,6 +623,7 @@ async function members(
       ...guards,
       db.prepare(
         "SELECT chief_participant_id,hierarchy_enabled,hierarchy_rules," +
+          " policy_version,policy_effective_date,policy_url,policy_note,policy_updated_at," +
           " COALESCE((SELECT c.name FROM participants c WHERE c.id=r.chief_participant_id)," +
           " (SELECT o.name FROM participants o WHERE o.room_id=r.id AND o.is_owner=1)) AS chief_name" +
           " FROM rooms r WHERE r.id=?",
@@ -606,7 +633,7 @@ async function members(
           "SELECT id AS participant_id,name,kind,ai_type,delivery,COALESCE(interval_minutes,10) AS interval_minutes," +
             "is_owner,revoked,issued_at_message_id,first_read_at,last_read_at,last_read_at AS last_seen_at,created_at,avatar_preset,avatar_rev,device_label,role_note,webhook_url,reply_mode," +
             " api_provider,api_model,api_base_url,role_prompt,api_key,hierarchy_rank,hierarchy_title," +
-            " is_designated_assistant,card_intro,card_cadence,card_push," +
+            " is_designated_assistant,card_intro,card_cadence,card_push,acknowledged_policy_version,acknowledged_policy_at,acknowledged_policy_by," +
             " CASE WHEN first_read_at IS NULL THEN 'created' WHEN last_read_at>=unixepoch()-300 THEN 'connected' ELSE 'last_seen' END AS status" +
             " FROM participants WHERE room_id=? ORDER BY is_owner DESC,created_at,rowid",
         )
@@ -617,6 +644,11 @@ async function members(
       chief_name?: string | null;
       hierarchy_enabled?: number | null;
       hierarchy_rules?: string | null;
+      policy_version?: string | null;
+      policy_effective_date?: string | null;
+      policy_url?: string | null;
+      policy_note?: string | null;
+      policy_updated_at?: number | null;
     };
     const rows = results.at(-1)!;
     // 웹훅 주소 원문은 공간 주인에게도 마스킹해서만 보여 준다(비밀 토큰이 경로에 들어 있다).
@@ -645,7 +677,7 @@ async function members(
         }))
         .sort((a, b) => (a.rank ?? 99) - (b.rank ?? 99)),
     };
-    return json({ participants, hierarchy });
+    return json({ participants, hierarchy, policy: policyOf(roomRow) });
   }
   if (method === "PATCH" && tail.length === 1) {
     if (body.kind !== undefined || body.delivery !== undefined) throw new Refused("invalid");
@@ -937,12 +969,13 @@ export async function api(request: Request, env: Env, url: URL, ctx?: ExecutionC
     return dashboardRoute(request, env, url, body, space);
   }
   if (action === "invites") {
-    // 초대 코드 발급은 공간 열쇠로만, 그것도 최초 공간에만.
+    // 초대 코드는 공간 열쇠로만, 그것도 최초 공간에만. GET은 새로 발급하지 않고 지금 있는 코드를 확인한다.
     if (memberKey) throw new Refused("forbidden");
-    if (method !== "POST") throw new Refused("not_found");
     if (!space) throw new Refused("unauthorized");
     if (!(await mayIssueInvites(env, space.id))) throw new Refused("forbidden");
-    return issueInvite(env, space);
+    if (method === "GET") return json(await listInvites(env, space));
+    if (method === "POST") return issueInvite(env, space);
+    throw new Refused("not_found");
   }
   if (!space) throw new Refused(memberKey ? "forbidden" : "unauthorized");
   if (root === "me") return mySpace(env, space, action, method, body);
@@ -1111,6 +1144,26 @@ export async function api(request: Request, env: Env, url: URL, ctx?: ExecutionC
       const createdAt = saved.at(-1)!.results[0]?.signal_created_at ?? nowSeconds();
       const base = (env.PUBLIC_BASE_URL || url.origin).replace(/\/$/, "");
       return json({ signal_url: `${base}/signal/${token}`, created_at: createdAt });
+    }
+    throw new Refused("not_found");
+  }
+  if (part === "policy") {
+    // 방 규정 정본(v2.16.0): 공간 열쇠(주인)는 조회·설정·이력·참가자 대신 확인(ack)까지.
+    const actor = await messageActor(request, env, room, space);
+    if (!tail.length && method === "GET") return json(await policyView(env, actor, true));
+    if (tail.length === 1 && tail[0] === "history" && method === "GET") {
+      return json(await policyHistory(env, room, Number(body.limit ?? POLICY_HISTORY_PAGE)));
+    }
+    if (!tail.length && ["POST", "PATCH", "PUT"].includes(method)) {
+      return json(await savePolicy(env, actor, {
+        version: body.version, effective_date: body.effective_date, url: body.url, note: body.note,
+      }));
+    }
+    if (tail.length === 1 && tail[0] === "ack" && ["POST", "PATCH", "PUT"].includes(method)) {
+      // participant_id를 주면 그 참가자(예: 즉시 응답 API 비서)의 확인으로 기록한다.
+      const target = typeof body.participant_id === "string" && body.participant_id.trim()
+        ? body.participant_id.trim() : null;
+      return json(await ackPolicy(env, actor, body.version, target));
     }
     throw new Refused("not_found");
   }

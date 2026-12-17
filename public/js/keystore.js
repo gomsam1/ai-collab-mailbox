@@ -207,6 +207,7 @@ const ALLOWED_USAGE_KINDS = new Set([
   "gemini",
   "pickle",
   "hark",
+  "bird",
   "vooy",
   "cue",
   "keyring",

@@ -3,9 +3,9 @@
 // - 비민감 표시·입력·알림 설정만 localStorage('ai-collab-mailbox.v2.chat_prefs')에 보관 (열쇠·토큰 저장 금지)
 // - 브라우저 알림 권한(Notification.requestPermission)은 오직 사용자가 토글을 켤 때만 요청
 
-import { errorMessage, validateNameInput } from "./constants.js?v=2.14.0";
-import { appendNodes, buildAvatar, el, icon } from "./dom.js?v=2.14.0";
-import { applyTheme, getThemeMode, onThemeChange } from "./theme.js?v=2.14.0";
+import { errorMessage, validateNameInput } from "./constants.js?v=2.18.1";
+import { appendNodes, buildAvatar, el, icon } from "./dom.js?v=2.18.1";
+import { applyTheme, getThemeMode, onThemeChange } from "./theme.js?v=2.18.1";
 
 const CHAT_PREFS_STORAGE_KEY = "ai-collab-mailbox.v2.chat_prefs";
 const THEME_STORAGE_KEY = "ai-collab-mailbox.v2.theme";
@@ -415,6 +415,9 @@ export function openChatSettings(
     hierarchy = null,
     hierarchyMembers = [],
     onSaveHierarchy = null,
+    policy = null,
+    policyMembers = [],
+    onSavePolicy = null,
     myCard = null,
     onSaveMyCard = null,
   } = {},
@@ -430,6 +433,7 @@ export function openChatSettings(
   const canExport = typeof onExport === "function";
   const canJumpSpaceSettings = typeof onOpenSpaceSettings === "function";
   const canManageHierarchy = typeof onSaveHierarchy === "function";
+  const canManagePolicy = typeof onSavePolicy === "function";
   const canSaveMyCard = typeof onSaveMyCard === "function";
 
   sheets.openSheet({
@@ -964,6 +968,147 @@ export function openChatSettings(
         );
       }
 
+      // 8-2) 방 규정(정본) 버전 (공간 주인·방장 전용, v2.17.0)
+      let policySection = null;
+      if (canManagePolicy) {
+        const initial = policy && typeof policy === "object" ? policy : null;
+        const versionInput = el("input", {
+          id: "chat-policy-version", className: "input", type: "text", maxlength: "32", autocomplete: "off",
+          placeholder: "예: v1.2.0 (숫자만 적으면 v를 붙입니다)", value: initial?.version ?? "",
+        });
+        const dateInput = el("input", {
+          id: "chat-policy-date", className: "input", type: "date", value: initial?.effective_date ?? "",
+        });
+        const urlInput = el("input", {
+          id: "chat-policy-url", className: "input", type: "url", maxlength: "500", autocomplete: "off",
+          placeholder: "https://docs.google.com/… (정본 주소, https만)", value: initial?.url ?? "",
+        });
+        const noteInput = el("textarea", {
+          id: "chat-policy-note", className: "textarea", rows: "2", maxlength: "300",
+          placeholder: "적용기준 (예: 01_규정_마스터 23조·10_개정이력·19장 직인란 기준)",
+        });
+        noteInput.value = initial?.note ?? "";
+        const policyStatus = el("p", { id: "chat-policy-status", className: "field-hint", role: "status", "aria-live": "polite" });
+
+        // 참가자(비서)별 규정 확인 상태: 다음 읽기 전에 누가 미확인인지 바로 보이게 한다.
+        // v2.18.0: 주인·방장이 대신 기록한 대행 확인이면 대행자·시각을 함께 보여 준다.
+        const ackList = el("div", { className: "policy-ack-list", role: "group", "aria-label": "비서별 규정 확인 상태" });
+        const people = Array.isArray(policyMembers) ? policyMembers : [];
+        const currentVersion = initial?.version ?? null;
+        const ackTimeLabel = (epoch) => {
+          if (!epoch) return "";
+          return new Date(epoch * 1000).toLocaleString("ko-KR", {
+            timeZone: "Asia/Seoul", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false,
+          });
+        };
+        if (!people.length) {
+          ackList.append(el("p", { className: "field-hint", text: "이 방에는 아직 비서가 없습니다." }));
+        }
+        for (const person of people) {
+          const acked = person.acknowledged_policy_version || null;
+          const ackedBy = acked ? (person.acknowledged_policy_by || null) : null;
+          const ackedWhen = ackedBy ? ackTimeLabel(person.acknowledged_policy_at) : "";
+          const proxyPhrase = ackedBy
+            ? `${acked} 대행 확인(${ackedBy}${ackedWhen ? `, ${ackedWhen}` : ""})`
+            : null;
+          const confirmed = Boolean(currentVersion) && acked === currentVersion;
+          ackList.append(
+            el(
+              "div",
+              { className: "policy-ack-row" },
+              el("span", { className: "policy-ack-name", text: person.name }),
+              el("span", {
+                className: !currentVersion ? "chip" : confirmed ? "chip chip-connected" : "chip chip-policy-pending",
+                text: !currentVersion
+                  ? "규정 없음"
+                  : confirmed
+                    ? (ackedBy
+                        ? `규정 ${currentVersion} 대행 확인(${ackedBy}${ackedWhen ? `, ${ackedWhen}` : ""})`
+                        : `규정 ${currentVersion} 확인`)
+                    : acked ? (proxyPhrase ? `미확인 (${proxyPhrase})` : `미확인 (${acked} 확인)`) : "미확인",
+              }),
+            ),
+          );
+        }
+
+        const submitPolicy = async (payload, done) => {
+          policyStatus.textContent = "규정을 저장하고 있습니다…";
+          try {
+            const result = await onSavePolicy(payload);
+            policyStatus.textContent = done || (result?.policy
+              ? `규정 정본을 ${result.policy.version}(으)로 저장했습니다.${result.changed ? " 비서들이 다음 읽기부터 새 규정을 받습니다." : " 내용이 같아 이력은 늘지 않았습니다."}`
+              : "규정 정본을 내렸습니다. 읽기 머리말에서 규정 블록이 사라집니다.");
+          } catch (err) {
+            policyStatus.textContent = errorMessage(err);
+          }
+        };
+
+        const savePolicyBtn = el(
+          "button",
+          {
+            type: "button",
+            className: "btn btn-primary",
+            onClick: async () => {
+              savePolicyBtn.disabled = true;
+              await submitPolicy({
+                version: versionInput.value.trim() || null,
+                effective_date: dateInput.value || null,
+                url: urlInput.value.trim() || null,
+                note: noteInput.value.trim() || null,
+              });
+              savePolicyBtn.disabled = false;
+            },
+          },
+          icon("check", "icon-sm"),
+          "규정 저장",
+        );
+        const clearPolicyBtn = el(
+          "button",
+          {
+            type: "button",
+            className: "btn",
+            onClick: async () => {
+              if (!window.confirm("방 규정 정본을 내릴까요? 비서들의 확인 기록은 남고, 읽기 머리말의 규정 블록이 사라집니다.")) return;
+              clearPolicyBtn.disabled = true;
+              versionInput.value = "";
+              dateInput.value = "";
+              urlInput.value = "";
+              noteInput.value = "";
+              await submitPolicy({ version: null });
+              clearPolicyBtn.disabled = false;
+            },
+          },
+          "규정 내리기",
+        );
+
+        policySection = el(
+          "section",
+          { className: "chat-settings-section policy-section" },
+          el(
+            "div",
+            { className: "chat-settings-section-head" },
+            el("h3", { className: "chat-settings-section-title", text: "방 규정(정본) 버전" }),
+            el("span", { className: "chip chip-chief", text: "방장·주인 전용" }),
+          ),
+          el("p", {
+            className: "field-hint",
+            text: "방의 정본 규정 버전을 적어 두면, 모든 비서가 방을 읽을 때 이 버전·시행일·정본 주소를 함께 받습니다. 비서가 마지막으로 확인(ack)한 버전과 다르면 읽기 응답 머리에 ⚠️ 규정 변경 알림이 나가고, 확인을 기록하면 다음 읽기부터 사라집니다.",
+          }),
+          el("label", { className: "field-label", for: "chat-policy-version", text: "현재 정본 규정 버전" }),
+          versionInput,
+          el("label", { className: "field-label", for: "chat-policy-date", text: "시행일" }),
+          dateInput,
+          el("label", { className: "field-label", for: "chat-policy-url", text: "정본 주소 (https)" }),
+          urlInput,
+          el("label", { className: "field-label", for: "chat-policy-note", text: "적용기준 메모 (300자)" }),
+          noteInput,
+          el("div", { className: "action-row policy-actions" }, savePolicyBtn, clearPolicyBtn),
+          policyStatus,
+          el("span", { className: "field-label", text: "비서별 규정 확인 상태" }),
+          ackList,
+        );
+      }
+
       // 8-1) 위계 및 명령체계 (방장 전용 · 방장 지정과 권한 서열)
       let hierarchySection = null;
       if (canManageHierarchy) {
@@ -1386,6 +1531,7 @@ export function openChatSettings(
         ),
         ownerRenameSection,
         exportSection,
+        policySection,
         hierarchySection,
         myCardSection,
         spaceKeyBridgeSection,

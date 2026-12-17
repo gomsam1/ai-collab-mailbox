@@ -1,4 +1,4 @@
-export const AVATAR_PRESETS = ["chatgpt", "claude", "cue", "gemini", "hark", "instinct", "keyring", "muse", "pickle", "vooy"];
+export const AVATAR_PRESETS = ["bird", "chatgpt", "claude", "cue", "gemini", "hark", "instinct", "keyring", "muse", "pickle", "vooy"];
 export const PARTICIPANT_FILTERS = [
   ["all", "전체"], ["human", "사람"], ["llm", "LLM"], ["assistant", "비서"],
 ];
@@ -17,6 +17,29 @@ export function participantNotes(p) {
     p.device_label ? el("span", { className: "chip participant-device", text: p.device_label }) : null,
     p.role_note ? el("span", { className: "participant-role-note", text: p.role_note }) : null,
   );
+}
+
+/** v2.17.0: 방에 규정 정본이 있을 때 참가자마다 규정 확인(ack) 상태를 보여 준다.
+ * v2.18.0: 주인·방장이 대신 기록한 대행 확인이면 대행자와 대행 사실을 함께 보여 준다. */
+export function policyAckChip(p) {
+  const current = p?.policy_current_version;
+  if (!current) return null;
+  const acked = p?.acknowledged_policy_version || null;
+  const by = acked ? (p?.acknowledged_policy_by || null) : null;
+  if (acked === current) {
+    return el("span", {
+      className: "chip chip-connected",
+      title: by ? `방장·주인이 ${by} 이름으로 대신 확인(대행)했습니다.` : null,
+      text: by ? `규정 ${current} 대행 확인(${by})` : `규정 ${current} 확인`,
+    });
+  }
+  return el("span", {
+    className: "chip chip-policy-pending",
+    title: "이 비서는 현재 규정 정본을 아직 확인(ack)하지 않았습니다.",
+    text: acked
+      ? `규정 ${current} 미확인 (${by ? `${acked} 대행 확인(${by})` : acked})`
+      : `규정 ${current} 미확인`,
+  });
 }
 
 // Some browsers add a color profile to canvas WebP output. Keep only the opaque raster frame.
@@ -73,4 +96,4 @@ export async function avatarThumbnail(file) {
     bitmap.close();
   }
 }
-import { el } from "./dom.js?v=2.14.0";
+import { el } from "./dom.js?v=2.18.1";

@@ -5,6 +5,7 @@
 
 import { seoulStamp } from "./message-meta";
 import { Refused, SENSITIVE } from "./policy";
+import { policyAckPhrase } from "./room-policy";
 
 export const CARD_INTRO_MAX = 160;
 export const CARD_CADENCE_MAX = 60;
@@ -101,6 +102,11 @@ export interface RosterRow {
   card_push?: string | null;
   hierarchy_rank?: number | null;
   hierarchy_title?: string | null;
+  /** v2.16.0: 마지막으로 확인(ack)한 규정 버전과 시각. */
+  acknowledged_policy_version?: string | null;
+  acknowledged_policy_at?: number | null;
+  /** v2.18.0: 주인·방장이 대신 기록한 대행 확인이면 대행자 이름. */
+  acknowledged_policy_by?: string | null;
 }
 
 export interface PresenceOptions {
@@ -109,10 +115,26 @@ export interface PresenceOptions {
   now: number;
   activeWithin: number;
   idleWithin: number;
+  /** 방의 현재 규정 정본 버전(없으면 null). 있으면 참가자 줄에 규정 확인 상태를 붙인다. */
+  policyVersion?: string | null;
 }
 
 const isChief = (row: RosterRow, chiefId: string | null) =>
   chiefId ? row.id === chiefId : Number(row.is_owner ?? 0) === 1;
+
+/** 규정 확인 한 줄 표기(규정이 정해진 방에서만). 대행 확인이면 대행자·시각을 함께 보여 준다. */
+function policyAckLabel(row: RosterRow, policyVersion: string): string {
+  const acked = row.acknowledged_policy_version?.trim() || null;
+  const by = acked !== null ? (row.acknowledged_policy_by?.trim() || null) : null;
+  if (acked === policyVersion) {
+    return by
+      ? `규정 ${policyAckPhrase(policyVersion, row.acknowledged_policy_at, by)}`
+      : `규정 ${policyVersion} 확인`;
+  }
+  return acked
+    ? `규정 ${policyVersion} 미확인 (${by ? policyAckPhrase(acked, row.acknowledged_policy_at, by) : `${acked} 확인`})`
+    : `규정 ${policyVersion} 미확인`;
+}
 
 /** 읽기 헤더의 `# 참가자: N명` 한 줄 요약 블록(0명이면 블록 자체를 생략). */
 export function rosterTextLines(rows: RosterRow[], options: PresenceOptions): string[] {
@@ -125,14 +147,16 @@ export function rosterTextLines(rows: RosterRow[], options: PresenceOptions): st
       (Number(row.is_designated_assistant ?? 0) === 1 ? "·지정" : "");
     const state = presenceOf(row.last_read_at ?? null, options.now, options.activeWithin, options.idleWithin);
     const name = escapeLine(row.name);
+    // 규정이 정해진 방에서는 줄 끝에 이 참가자의 규정 확인 상태를 붙인다(미확인 파악용).
+    const ack = options.policyVersion ? ` · ${escapeLine(policyAckLabel(row, options.policyVersion))}` : "";
     if (!options.privileged) {
       // 일반 비서에게는 이름·역할·상태만. 마지막 확인 시각과 카드 소개는 주인·방장·지정 비서에게만.
-      lines.push(`#   ${name}(${role}) · ${state}`);
+      lines.push(`#   ${name}(${role}) · ${state}${ack}`);
       continue;
     }
     const seen = row.last_read_at ? ` 마지막 확인 ${seoulStamp(row.last_read_at).slice(11)}` : "";
     const intro = row.card_intro?.trim() ? ` — ${escapeLine(row.card_intro.trim())}` : "";
-    lines.push(`#   ${name}(${role})${seen} · ${state}${intro}`);
+    lines.push(`#   ${name}(${role})${seen} · ${state}${intro}${ack}`);
   }
   if (rows.length > ROSTER_TEXT_LINES) lines.push(`#   … 외 ${rows.length - ROSTER_TEXT_LINES}명`);
   return lines;
@@ -171,6 +195,9 @@ export function boardTextLines(board: Board | null): string[] {
 /** 상세 카드(JSON). 열쇠·웹훅 주소 같은 비밀은 절대 넣지 않는다. */
 export function cardOf(row: RosterRow, options: PresenceOptions) {
   const chief = isChief(row, options.chiefId);
+  const policyVersion = options.policyVersion ?? null;
+  const acked = row.acknowledged_policy_version?.trim() || null;
+  const ackedBy = acked !== null ? (row.acknowledged_policy_by?.trim() || null) : null;
   return {
     participant_id: row.id,
     name: row.name,
@@ -187,6 +214,16 @@ export function cardOf(row: RosterRow, options: PresenceOptions) {
     is_designated_assistant: Number(row.is_designated_assistant ?? 0) === 1,
     hierarchy_rank: row.hierarchy_rank ?? null,
     hierarchy_title: row.hierarchy_title?.trim() || null,
+    // v2.16.0: 이 참가자의 규정 확인 상태(방에 규정이 없으면 상태 none).
+    // v2.18.0: 대행 확인이면 대행자 이름과 대행 여부를 함께 내려준다.
+    policy_ack: {
+      current_version: policyVersion,
+      acknowledged_version: acked,
+      acknowledged_at: row.acknowledged_policy_at ?? null,
+      acknowledged_by: ackedBy,
+      proxy_acknowledged: ackedBy !== null,
+      status: policyVersion === null || acked === null ? "none" : acked === policyVersion ? "confirmed" : "pending",
+    },
   };
 }
 

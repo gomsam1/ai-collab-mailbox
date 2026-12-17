@@ -62,7 +62,7 @@ async function ownRoom() {
 }
 
 describe("공개 신호 주소", () => {
-  it("returns only last_id and last_created_at — no body, author, room id or room name", async () => {
+  it("returns only last_id, last_created_at and last_call_id — no body, author, room id or room name", async () => {
     const { owner, room } = await ownRoom();
     const first = await ok(call(`/api/rooms/${room.room_id}/messages`, "POST", owner.key, { text: "첫 번째 글 alpha" }));
     const second = await ok(call(`/api/rooms/${room.room_id}/messages`, "POST", owner.key, { text: "두 번째 글 beta" }));
@@ -76,8 +76,10 @@ describe("공개 신호 주소", () => {
     expect(response.headers.get("cache-control")).toBe("no-store");
     const raw = await response.text();
     const body = JSON.parse(raw) as Json;
-    expect(Object.keys(body).sort()).toEqual(["last_created_at", "last_id"]);
+    expect(Object.keys(body).sort()).toEqual(["last_call_id", "last_created_at", "last_id"]);
     expect(body.last_id).toBe(second.id);
+    // 사람이 쓴 글도 호출 글(last_call_id)이다.
+    expect(body.last_call_id).toBe(second.id);
     expect(Number.isSafeInteger(body.last_created_at)).toBe(true);
     expect(body.last_created_at).toBeGreaterThan(0);
     // 글 내용·작성자·방 정보가 어떤 형태로도 나가지 않는다.
@@ -96,14 +98,17 @@ describe("공개 신호 주소", () => {
     const { owner, room } = await ownRoom();
     const rotated = await ok(call(`/api/rooms/${room.room_id}/signal/rotate`, "POST", owner.key));
     const token = rotated.signal_url.split("/signal/")[1];
-    expect(await (await signalGet(token)).json()).toEqual({ last_id: 0, last_created_at: null });
+    expect(await (await signalGet(token)).json()).toEqual({ last_id: 0, last_created_at: null, last_call_id: 0 });
 
     const live = await ok(call(`/api/rooms/${room.room_id}/messages`, "POST", owner.key, { text: "살아 있는 글" }));
     const expired = await ok(call(`/api/rooms/${room.room_id}/messages`, "POST", owner.key,
       { text: "만료된 글", expires: "2020-01-01" }));
     expect(expired.id).toBeGreaterThan(live.id);
     // 만료된 글은 '삭제되지 않은 최신 글'이 아니므로 그 앞 글을 알린다.
-    expect(await (await signalGet(token)).json()).toEqual({ last_id: live.id, last_created_at: expect.any(Number) });
+    // last_call_id는 마지막 호출 글(만료된 글)을 가리키지만, 읽을 수 있는 마지막 글 번호로 잘라 준다.
+    expect(await (await signalGet(token)).json()).toEqual({
+      last_id: live.id, last_created_at: expect.any(Number), last_call_id: live.id,
+    });
   });
 
   it("rejects an unknown or malformed token with 404", async () => {
@@ -153,7 +158,7 @@ describe("공개 신호 주소", () => {
     const rotated = await ok(call(`/api/rooms/${room.room_id}/signal/rotate`, "POST", owner.key));
     const token = rotated.signal_url.split("/signal/")[1];
 
-    for (let i = 0; i < 60; i += 1) expect((await signalGet(token)).status, `call ${i + 1}`).toBe(200);
+    for (let i = 0; i < 180; i += 1) expect((await signalGet(token)).status, `call ${i + 1}`).toBe(200);
     const limited = await signalGet(token);
     expect(limited.status).toBe(429);
     expect(await limited.json()).toEqual({ error: "rate_limited" });
@@ -162,6 +167,26 @@ describe("공개 신호 주소", () => {
     expect(retryAfter).toBeLessThanOrEqual(60);
     // 다른 출발지는 영향받지 않는다(비서마다 따로 폴링해도 서로 막지 않는다).
     expect((await signalGet(token, { "cf-connecting-ip": "203.0.113.9" })).status).toBe(200);
+  });
+
+  it("caps one signal token at 240 calls per minute across source addresses", async () => {
+    const { owner, room } = await ownRoom();
+    await ok(call(`/api/rooms/${room.room_id}/messages`, "POST", owner.key, { text: "글" }));
+    const rotated = await ok(call(`/api/rooms/${room.room_id}/signal/rotate`, "POST", owner.key));
+    const token = rotated.signal_url.split("/signal/")[1];
+
+    // 출발지 3곳(100+100+40)으로 240번까지는 통과한다(각 출발지는 180번 미만).
+    const sources = ["203.0.113.1", "203.0.113.2", "203.0.113.3"];
+    const counts = [100, 100, 40];
+    for (let s = 0; s < sources.length; s += 1) {
+      for (let i = 0; i < counts[s]; i += 1) {
+        expect((await signalGet(token, { "cf-connecting-ip": sources[s] })).status, `${sources[s]} ${i + 1}`).toBe(200);
+      }
+    }
+    const limited = await signalGet(token, { "cf-connecting-ip": "203.0.113.4" });
+    expect(limited.status).toBe(429);
+    expect(await limited.json()).toEqual({ error: "rate_limited" });
+    expect(Number(limited.headers.get("retry-after"))).toBeGreaterThan(0);
   });
 
   it("keeps rotate and status to the space owner and never exposes the token to members", async () => {

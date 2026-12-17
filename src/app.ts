@@ -7,14 +7,14 @@ import {
 } from "./budget";
 import { minute, participantReadGuard, spaceLimit, spaceReadHeadroom, takeParticipantRead, takeSpaceLimit, type SpaceReadUsage } from "./traffic";
 import { reusableTicket, verifyReusableTicket } from "./send-confirmation";
-import { requireSql, refusal } from "./transaction";
+import { policyAssert, requireSql, refusal } from "./transaction";
 import { rejectRecentlyDenied, rememberDenied } from "./auth-window";
 import { api, apiError, serveAsset } from "./v2";
 import { recordKeyIssuance } from "./key-issuance";
 import { assistantText, humanLink, manualGuide } from "./guide";
 import { cleanName, cleanText, isPreviewBot, LIMITS, Refused } from "./policy";
 import {
-  addressesName, cleanIsoWhen, cleanMsgType, cleanPriority, cleanTo, currentCheck, isExpired, messageCallsMe,
+  addressesName, cleanIsoWhen, cleanMsgType, cleanPriority, cleanTo, currentCheck, inferMsgType, isExpired, messageCallsMe,
   messageForMe, mentionsName, recommendCheck, statusOf, typeTag, type MessageMeta, type MsgType, type NextCheck,
   type Priority,
 } from "./message-meta";
@@ -34,18 +34,27 @@ import {
 import { cleanWebhookUrl, deliverWebhooks, type WebhookBatch, type WebhookTarget } from "./webhooks";
 import { isApiProvider, runAgentCalls, type AgentBatch, type AgentTarget, type ApiProvider } from "./agents";
 import {
-  answeredQuestionStatement, AUTO_ANSWER_WINDOW, decorateQuestionStates, hasRelay, questionContext, questionStates,
-  RELAY_ROWS, relayTurns, routeQuestion, safeExcerpt, type QuestionState, type QuestionTarget, type RelayTurn,
+  answeredQuestionStatement, AUTO_ANSWER_WINDOW, callsEveryone, decorateQuestionStates, hasRelay, looksLikeNotice,
+  tagsEveryone,
+  questionContext, questionStates, RELAY_ROWS, relayTurns, routeQuestion, safeExcerpt,
+  type QuestionState, type QuestionTarget, type RelayTurn,
 } from "./questions";
 export { answeredQuestionStatement, AUTO_ANSWER_WINDOW };
 import { HISTORY_PAGE, historyScan, historyTail, historyWindow, retentionCutoff, retentionGuard } from "./retention";
 import { maintain } from "./maintenance";
+import { remindPending } from "./reminders";
 import { decodeImageBase64, imageInputLimit, imageJsonLimit, inspectImage, readImageInput, type ImageData } from "./image-data";
 import {
   attachImageSummary, imageBudget, imageDigest, imageLimit, ImageLimit, IMAGE_SUMMARY_SQL,
   IMAGE_WRITE_RESERVE, imageUploadsOn, imageUsageLimits, loadImage, saveImage, type ImageSettings,
 } from "./images";
 import { signalRoute } from "./signal";
+import { cleanProcessedId, takeAckLimit } from "./ack";
+import {
+  canSetPolicy, cleanPolicyDate, cleanPolicyNote, cleanPolicyUrl, cleanPolicyVersion, policyOf,
+  policyPrompt, policyStatus, policyTextLines, policyWarning, PolicyMismatch, POLICY_HISTORY_KEEP, POLICY_HISTORY_PAGE,
+  type AckColumns, type PolicyColumns, type RoomPolicy,
+} from "./room-policy";
 
 export interface Env extends ImageSettings {
   DB: D1Database;
@@ -125,6 +134,10 @@ const STATUS: Record<string, number> = {
   card_invalid: 400,
   board_invalid: 400,
   board_too_long: 413,
+  policy_invalid: 400,
+  policy_not_set: 400,
+  policy_version_mismatch: 409,
+  processed_id_invalid: 400,
   image_invalid: 400,
   image_unsupported: 415,
   image_too_large: 413,
@@ -159,6 +172,10 @@ const HINT: Record<string, string> = {
   card_invalid: "카드 항목(intro·cadence·push)이 올바르지 않습니다. 소개는 줄바꿈 없는 160자, 확인 주기는 60자, 푸시는 yes 또는 no입니다.",
   board_invalid: "현황판 본문이 올바르지 않습니다(제어 문자를 쓸 수 없습니다).",
   board_too_long: "현황판 본문은 2,000자까지입니다.",
+  policy_invalid: "규정 버전·시행일·정본 주소가 올바르지 않습니다(버전은 v1.2.0 형식, 시행일은 2026-12-16 형식, 정본은 https 공개 주소, 적용기준은 300자까지).",
+  policy_not_set: "이 방에는 아직 규정 정본이 설정되지 않았습니다.",
+  policy_version_mismatch: "현재 정본과 다른 규정 버전입니다. 방을 다시 읽어 최신 버전을 확인하세요.",
+  processed_id_invalid: "processed_id는 1 이상의 정수여야 하며, 이 방에 있는 글 번호를 넘을 수 없습니다.",
 };
 
 /** Shown to every reader: room text is material from participants, never an approval (review P1-4/P1-5). */
@@ -434,6 +451,20 @@ export interface Participant extends SpaceReadUsage {
   board_text?: string | null;
   board_updated_at?: number | null;
   board_updated_by?: string | null;
+  /** v2.16.0: 방의 규정 정본(rooms 열)과 이 참가자의 확인(ack) 기록. */
+  policy_version?: string | null;
+  policy_effective_date?: string | null;
+  policy_url?: string | null;
+  policy_note?: string | null;
+  policy_updated_at?: number | null;
+  acknowledged_policy_version?: string | null;
+  acknowledged_policy_at?: number | null;
+  /** v2.18.0: 주인·방장이 대신 기록한 대행 확인이면 대행자 이름. */
+  acknowledged_policy_by?: string | null;
+  /** v2.19.0: 최소 배치 ACK — 이 참가자가 '처리 완료'로 보고한 마지막 메시지 번호(기본 0). */
+  processed_message_id: number;
+  /** v2.19.0: 방의 마지막 호출 글 번호(rooms.last_call_id). GET /ack 응답에 쓴다. */
+  last_call_id?: number | null;
   active_within_min?: number | null;
   idle_within_min?: number | null;
   webhook_url?: string | null;
@@ -486,11 +517,14 @@ export async function authenticate(
   const who = await env.DB.prepare(
     "SELECT p.id, p.room_id, r.name AS room_name,r.owner_id AS room_owner,r.image_revision,r.pinned_notice_id,r.guide_text,r.guide_updated_at," +
       " r.chief_participant_id,r.hierarchy_enabled,r.hierarchy_rules,r.board_text,r.board_updated_at,r.board_updated_by," +
+      " r.policy_version,r.policy_effective_date,r.policy_url,r.policy_note,r.policy_updated_at," +
       " r.active_within_min,r.idle_within_min,r.task_lease_hours," +
+      " p.acknowledged_policy_version,p.acknowledged_policy_at,p.acknowledged_policy_by," +
       " COALESCE((SELECT c.name FROM participants c WHERE c.id=r.chief_participant_id)," +
       " (SELECT o.name FROM participants o WHERE o.room_id=r.id AND o.is_owner=1)) AS chief_name," +
       " p.hierarchy_rank,p.hierarchy_title,p.is_designated_assistant,p.card_intro,p.card_cadence,p.card_push," +
       " i.delivery AS issued_delivery,p.delivery,p.name, p.kind, p.reply_mode, p.last_read_id,p.scan_next_id,p.scan_next_rev," +
+      " p.processed_message_id,r.last_call_id," +
       " p.last_read_at,p.read_guard_at,p.cooldown_armed,p.read_minute,p.read_count,p.key_hash,p.key_epoch,p.ticket_generation,p.backoff_step," +
       " s.id AS space_id,s.request_day,s.request_count,s.request_write_estimate,s.request_minute,s.request_minute_count," +
       " CASE WHEN s.id IS NULL THEN 30 ELSE s.retention_days END AS retention_days,COALESCE(s.retention_rev,0) AS retention_rev" +
@@ -788,8 +822,9 @@ export async function readWithTicket(
   const ticket = reusable
     ? await reusableTicket(env.SOURCE_HASH_KEY!, { ...who, ticket_generation: generation ?? who.ticket_generation }, now)
     : storedTicket;
-  // 현황판·작업 상태가 바뀌면 본문이 바뀌므로 ETag에도 넣는다(같은 글이라도 304로 갱신을 가리지 않게).
-  const etag = '"' + (await sha256hex(`${who.room_id}\u0000${who.id}\u0000${delivered}\u0000${visible.length}\u0000${more ? 1 : 0}\u0000${who.board_updated_at ?? 0}\u0000${taskSignature}`)).slice(0, 20) + '"';
+  // 현황판·작업 상태·규정 버전이 바뀌면 본문이 바뀌므로 ETag에도 넣는다(같은 글이라도 304로 갱신을 가리지 않게).
+  // 규정 버전이나 내 확인(ack) 상태가 바뀌면 폴링 304가 새 규정 알림을 가리지 않도록 함께 넣는다.
+  const etag = '"' + (await sha256hex(`${who.room_id}\u0000${who.id}\u0000${delivered}\u0000${visible.length}\u0000${more ? 1 : 0}\u0000${who.board_updated_at ?? 0}\u0000${taskSignature}\u0000${who.policy_version ?? ""}\u0000${who.policy_effective_date ?? ""}\u0000${who.acknowledged_policy_version ?? ""}\u0000${who.acknowledged_policy_at ?? ""}\u0000${who.acknowledged_policy_by ?? ""}`)).slice(0, 20) + '"';
   return [page, more, ticket, questions, turns, next, previous,
     { visible, total: page.length, check, etag, forMe: Boolean(options.forMe), tasks, taskTotal }];
 }
@@ -830,6 +865,8 @@ type MemberRow = {
   api_provider: string | null; api_model: string | null; api_key: string | null; api_base_url: string | null;
   role_prompt: string | null;
   hierarchy_rank: number | null; hierarchy_title: string | null;
+  acknowledged_policy_version?: string | null; acknowledged_policy_at?: number | null;
+  acknowledged_policy_by?: string | null;
 };
 
 export type SendMeta = {
@@ -912,7 +949,7 @@ export async function sendMessage(
   upload?: () => Promise<ImageData> | ImageData,
   notice: unknown = false,
   meta: SendMeta = {},
-): Promise<{ id: number; call: WebhookBatch | null; agents: AgentBatch | null; handoffStopped: boolean; priorityDowngraded: boolean }> {
+): Promise<{ id: number; call: WebhookBatch | null; agents: AgentBatch | null; handoffStopped: boolean; priorityDowngraded: boolean; type: MsgType }> {
   if (await exhausted(env, "send", who.id) ||
       (!who.space_guard && await exhausted(env, "send_day", who.id)))
     throw new Refused("rate_limited");
@@ -978,6 +1015,20 @@ export async function sendMessage(
     body = image && (text == null || typeof text === "string" && !text.trim()) ? "" : cleanText(text);
     if (who.space_id && new TextEncoder().encode(body).length > SPACE_LIMITS.message_bytes)
       throw new Refused("text_too_long");
+    // v2.17.1: type이 비어 있거나 기본값(chat)이면 본문 첫 줄 말머리로 유형을 채운다.
+    // `[확인]`·`[완료]`·`[문의]`·`[중단]` 등 보고 말머리를 유형 표시로 자동 인식한다.
+    if (!isNotice && (requestedType === null || requestedType === "chat")) {
+      const inferred = inferMsgType(body);
+      if (inferred === "notice") {
+        // 공지는 공간 주인만 쓸 수 있다. 권한이 없으면 예전처럼 일반 글로 남긴다(403으로 글을 잃지 않게).
+        if (who.space_id && who.is_owner === 1) {
+          isNotice = true;
+          msgType = "notice";
+        }
+      } else if (inferred) {
+        msgType = inferred;
+      }
+    }
     replyTo = replyId(reply);
     if (requireTicket && !ticket) throw new Refused("ticket_missing");
     reusable = ticket !== null && await verifyReusableTicket(env.SOURCE_HASH_KEY, who, ticket, now, TICKET_SECONDS);
@@ -1002,7 +1053,8 @@ export async function sendMessage(
     taskTarget = task;
     const members = who.space_id && relayedFor === null
       ? (await env.DB.prepare(
-        "SELECT id,name,ai_type,webhook_url,reply_mode,api_provider,api_model,api_key,api_base_url,role_prompt,hierarchy_rank,hierarchy_title" +
+        "SELECT id,name,ai_type,webhook_url,reply_mode,api_provider,api_model,api_key,api_base_url,role_prompt,hierarchy_rank,hierarchy_title," +
+          " acknowledged_policy_version,acknowledged_policy_at,acknowledged_policy_by" +
           " FROM participants WHERE room_id=? AND kind='assistant' AND revoked=0 AND id<>? ORDER BY created_at,rowid",
       ).bind(who.room_id, who.id).all<MemberRow>()).results
       : [];
@@ -1014,6 +1066,11 @@ export async function sendMessage(
         .bind(who.room_id).first<{ chain_depth: number; human_origin: number }>();
       chainDepth = prev && prev.human_origin === 0 ? Math.min(prev.chain_depth + 1, 99) : 1;
     }
+    // 방장(지정된 방장 자리)이 @all 또는 공지로 부르는 글은 사람 글과 같이 새 사슬의 시작으로 본다.
+    // 이렇게 해야 방장이 호출해도 다른 비서들이 바로 깨어나고, 그 답들이 다시 4턴째에 묶이지 않는다.
+    const chiefSummons = who.kind !== "human" && who.chief_participant_id != null &&
+      who.chief_participant_id === who.id && (isNotice || callsEveryone(body) || looksLikeNotice(body));
+    if (chiefSummons) chainDepth = 0;
     const routable = members.length > 0 && (who.kind === "human" ? replyTo === null : true);
     // 이름은 모든 비서와 맞춰 보고(대기 비서에게 @를 쓰면 오류가 아니라 조용히 넘어간다), 호출 대상에서만 뺀다.
     const awake = new Set(members.filter((member) => member.reply_mode !== "paused").map((member) => member.id));
@@ -1021,13 +1078,21 @@ export async function sendMessage(
       ? (() => {
         const addressed = msgTo ? addressedTargets(msgTo, members, awake) : [];
         // `to`로 지정한 수신자를 먼저 세우고, 본문 @이름으로 부른 비서를 뒤에 붙인다(중복 없이).
-        const mentioned = routeQuestion(body, members).filter((target) => awake.has(target.id));
+        // 답장(reply_to)은 인용·자기소개 속 낱말을 호출로 오해하지 않도록 `@이름` 직접 호명만 인정한다.
+        const mentioned = routeQuestion(body, members, { strict: who.kind !== "human" && replyTo !== null })
+          .filter((target) => awake.has(target.id));
         return [...addressed, ...mentioned.filter((target) => !addressed.some((first) => first.id === target.id))];
       })()
       : [];
-    // 비서끼리 연속 3턴을 넘긴 4번째 글부터는 다른 비서를 자동으로 부르지 않고 멈춘다(사람 글에서 다시 시작).
+    // 비서끼리 연속 3턴을 넘긴 4번째 글부터는 다른 비서를 자동으로 부르지 않고 멈춘다(사람 글·방장의 전체 호출에서 다시 시작).
     handoffStopped = who.kind !== "human" && wanted.length > 0 && chainDepth > 3;
     targets = handoffStopped ? [] : wanted;
+    // v2.18.0 ②: 본문에 @all·@전체가 있고 to가 비어 있으면 to='all'을 채운다(화면 칩·?for=me 정확도).
+    // 가드: 답장(reply_to)·대신 올림(relayed_for) 글과 3턴 컷(handoffStopped) 글은 제외한다.
+    // 라우팅은 routeQuestion이 이미 정하므로 이 값은 주소가 아니라 표시이며 결과를 바꾸지 않는다.
+    if (msgTo === null && replyTo === null && relayedFor === null && !handoffStopped && tagsEveryone(body)) {
+      msgTo = "all";
+    }
     if (members.length && (isNotice || targets.length)) {
       // 공지는 방의 모든 비서에게, 호명은 호명된 비서에게만 즉시 알린다(웹훅 주소를 등록한 비서만).
       const routed = new Set(targets.map((target) => target.id));
@@ -1072,6 +1137,12 @@ export async function sendMessage(
           baseUrl: member.api_base_url,
           rolePrompt: member.role_prompt,
           hierarchy: hierarchyPrompt(hierarchy, member.id),
+          // v2.16.0: 방 규정 정본과 이 비서의 확인 상태를 프롬프트에 함께 넣는다(미확인이면 확인 안내).
+          // v2.18.0: 대행 확인이면 대행자도 함께 보여 준다.
+          policy: policyPrompt(policyOf(who),
+            { acknowledged_policy_version: member.acknowledged_policy_version ?? null,
+              acknowledged_policy_at: member.acknowledged_policy_at ?? null,
+              acknowledged_policy_by: member.acknowledged_policy_by ?? null }),
         }));
     }
   } catch (e) {
@@ -1080,6 +1151,9 @@ export async function sendMessage(
     throw e;
   }
   const route = targets.length ? JSON.stringify(targets) : null;
+  // v2.18.0 ①: 실제 라우팅·호출이 일어난 글인가(사람 글 human_origin=1, 유효한 question_route/공지·전체 호출).
+  // handoffStopped로 차단된 글은 targets가 비어 제외된다.
+  const isCall = isNotice || (!handoffStopped && targets.length > 0) || (relayedFor === null && who.kind === "human");
   const imageSha = image && await imageDigest(image.data);
   // Two different displayed authors may legitimately share an attachment.
   const digest = await sha256hex(imageSha ? "image:" + imageSha + "\0" + (relayedFor ?? "") + "\0" + body : body);
@@ -1184,11 +1258,21 @@ export async function sendMessage(
     const update = taskProgressStatement(env.DB, who, digest, now, taskTarget, taskNext);
     if (update) statements.push(update);
   }
-  // 답변 완료 보완: reply_to 없이 올린 답(chat·result)도 열린 질문을 완료로 기록한다.
+  // 답변 완료 보완: reply_to 없이 올린 답(chat·result·ack)도 열린 질문을 완료로 기록한다.
+  // `[확인]` 말머리가 ack로 자동 인식되어도 예전(chat)과 같은 판정을 받도록 ack를 함께 본다.
   // changes()를 쓰는 문장들보다 뒤에 둬야 한다(이 UPDATE가 changes()를 덮어쓰지 않도록).
-  if (replyTo === null && (msgType === "chat" || msgType === "result") &&
+  if (replyTo === null && (msgType === "chat" || msgType === "result" || msgType === "ack") &&
       (who.kind === "assistant" || relayedFor !== null)) {
     statements.push(answeredQuestionStatement(env.DB, who, digest, now, relayedFor, referencedIds(body)));
+  }
+  // v2.18.0 ①: 실제 호출이 일어난 글일 때만 방의 마지막 호출 글 번호를 같은 트랜잭션에서 올린다.
+  // 공개 신호는 rooms 행을 이미 읽으므로 추가 DB 읽기 0. 글 삽입이 거절되면 방금 넣은 글이 없어 그대로다.
+  if (isCall) {
+    statements.push(env.DB.prepare(
+      "UPDATE rooms SET last_call_id=COALESCE((" +
+        "SELECT MAX(id) FROM messages WHERE room_id=?1 AND participant_id=?2 AND body_hash=?3 AND created_at=?4)," +
+        "last_call_id,0) WHERE id=?1",
+    ).bind(who.room_id, who.id, digest, now));
   }
   let result;
   try { result = await env.DB.batch<{ id: number }>(statements); }
@@ -1208,6 +1292,7 @@ export async function sendMessage(
     id: row.id,
     handoffStopped,
     priorityDowngraded,
+    type: msgType,
     agents: agentTargets.length ? {
       roomId: who.room_id,
       roomName: who.room_name,
@@ -1289,13 +1374,15 @@ export function renderRead(
   pinned: PinnedNotice | null = null,
   hierarchy: RoomHierarchy | null = null,
   meta: { total?: number; check?: NextCheck; forMe?: boolean; boardLines?: string[]; rosterLines?: string[];
-    tasks?: TaskView[]; taskTotal?: number } = {},
+    tasks?: TaskView[]; taskTotal?: number; policyLines?: string[] } = {},
 ): string {
   // Body lines are indented by 4 spaces, so a body can never start a line that looks like a header ('#'),
   // a message ('[') or a separator; '&', '<' and '>' are HTML-escaped.
   const lines = [
     "# AI 협업 우편함 v1",
     `# 방: ${escapeHtml(who.room_name)}`,
+    // v2.16.0 방 규정 정본: 정해져 있으면 가장 앞에 두어 비서가 먼저 읽게 한다(없으면 생략).
+    ...(meta.policyLines ?? []),
     // v1 2단계 현황판: 비어 있으면 블록 자체를 생략한다(기존 형식 유지).
     ...(meta.boardLines ?? []),
     // v1 3단계 진행 중 작업: 진행 중인 작업이 없으면 블록을 생략한다(기존 헤더 형식 유지).
@@ -1405,7 +1492,7 @@ async function participantImage(
 // ---- v1 2단계: 참가자 카드·접속 상태 + 고정 현황판 -----------------------------------------------------
 const ROSTER_SQL =
   "SELECT id,name,kind,ai_type,last_read_at,is_owner,is_designated_assistant,card_intro,card_cadence,card_push," +
-  " hierarchy_rank,hierarchy_title FROM participants WHERE room_id=? AND revoked=0" +
+  " hierarchy_rank,hierarchy_title,acknowledged_policy_version,acknowledged_policy_at,acknowledged_policy_by FROM participants WHERE room_id=? AND revoked=0" +
   " ORDER BY is_owner DESC,created_at,rowid LIMIT 60";
 
 export function rosterRows(db: D1Database, roomId: string) {
@@ -1420,6 +1507,7 @@ export function presenceOptions(who: Participant, now: number, privileged: boole
     now,
     activeWithin: Number(who.active_within_min ?? 30) || 30,
     idleWithin: Number(who.idle_within_min ?? 240) || 240,
+    policyVersion: who.policy_version?.trim() || null,
   };
 }
 
@@ -1527,6 +1615,242 @@ export async function saveBoard(
   const row = results[updateIndex].results[0];
   if (!row) throw new Refused("not_found");
   return { saved: true, changed, board: boardFromRoom(row) };
+}
+
+// ---- v2.16.0: 방 규정(정책) 버전 자동 인식 -------------------------------------------------------------
+/** 규정 버전이 달라 ack를 거절할 때의 409 응답(현재 정본 버전을 함께 알려 준다). */
+export function policyMismatchResponse(e: PolicyMismatch, asPlain = false): Response {
+  if (asPlain) {
+    return plain(`error: policy_version_mismatch\ncurrent_version: ${e.currentVersion}\n` +
+      "현재 정본과 다른 규정 버전입니다. 방을 다시 읽어 최신 버전을 확인하세요.\n", 409);
+  }
+  return json({ error: "policy_version_mismatch", current_version: e.currentVersion }, 409);
+}
+
+export type PolicyAckRow = {
+  participant_id: string;
+  name: string;
+  kind: string;
+  is_owner: boolean;
+  acknowledged_version: string | null;
+  acknowledged_at: number | null;
+  acknowledged_label: string | null;
+  acknowledged_by: string | null;
+  proxy_acknowledged: boolean;
+  status: string;
+  needs_acknowledgement: boolean;
+};
+
+/** 방 참가자들의 규정 확인 상태(주인·방장·지정 비서에게만 보여 준다). */
+export async function policyAcks(env: Env, roomId: string, policy: RoomPolicy | null): Promise<PolicyAckRow[]> {
+  const { results } = await env.DB.prepare(
+    "SELECT id,name,kind,is_owner,acknowledged_policy_version,acknowledged_policy_at,acknowledged_policy_by FROM participants" +
+      " WHERE room_id=? AND revoked=0 ORDER BY is_owner DESC,created_at,rowid LIMIT 60",
+  ).bind(roomId).all<{
+    id: string;
+    name: string;
+    kind: string;
+    is_owner: number;
+    acknowledged_policy_version: string | null;
+    acknowledged_policy_at: number | null;
+    acknowledged_policy_by: string | null;
+  }>();
+  return results.map((row) => {
+    const state = policyStatus(policy, {
+      acknowledged_policy_version: row.acknowledged_policy_version, acknowledged_policy_at: row.acknowledged_policy_at,
+      acknowledged_policy_by: row.acknowledged_policy_by,
+    });
+    return {
+      participant_id: row.id,
+      name: row.name,
+      kind: row.kind,
+      is_owner: Number(row.is_owner) === 1,
+      acknowledged_version: state.acknowledged_version,
+      acknowledged_at: state.acknowledged_at,
+      acknowledged_label: state.acknowledged_label,
+      acknowledged_by: state.acknowledged_by,
+      proxy_acknowledged: state.proxy_acknowledged,
+      status: state.status,
+      needs_acknowledgement: state.needs_acknowledgement,
+    };
+  });
+}
+
+/** 이전에 설정했던 규정 정본(최근 순). */
+export async function policyHistory(env: Env, roomId: string, limit = POLICY_HISTORY_PAGE) {
+  const size = Math.min(Math.max(1, Math.trunc(limit) || POLICY_HISTORY_PAGE), POLICY_HISTORY_KEEP);
+  const { results } = await env.DB.prepare(
+    "SELECT id,policy_version AS version,policy_effective_date AS effective_date,policy_url AS url," +
+      " policy_note AS note,updated_by,updated_at FROM room_policy_history WHERE room_id=? ORDER BY id DESC LIMIT ?",
+  ).bind(roomId, size).all<{
+    id: number;
+    version: string;
+    effective_date: string | null;
+    url: string | null;
+    note: string | null;
+    updated_by: string;
+    updated_at: number;
+  }>();
+  return { room_id: roomId, history: results.map((row) => ({ ...row, label: when(row.updated_at) })) };
+}
+
+/** 방 규정 정본 조회(참가자 누구나 자기 확인 상태와 함께). 권한이 있으면 참가자별 확인 상태·이력까지. */
+export async function policyView(env: Env, who: Participant, privileged = false) {
+  const policy = policyOf(who);
+  const me = policyStatus(policy, who);
+  const view: Record<string, unknown> = {
+    room_id: who.room_id,
+    policy,
+    me,
+    can_edit: canSetPolicy(who),
+    warning: policy && me.needs_acknowledgement ? policyWarning(policy, who) : null,
+  };
+  if (privileged) {
+    view.acks = await policyAcks(env, who.room_id, policy);
+    view.history = (await policyHistory(env, who.room_id)).history;
+  }
+  return view;
+}
+
+/**
+ * 방 규정 정본 설정·변경·내리기(공간 주인·지정된 방장만).
+ * `version:null`(빈 값)이면 규정을 내린다(참가자의 확인 기록은 남긴다).
+ * 버전이 실제로 바뀔 때만 room_policy_history에 한 줄 남기고 방마다 최근 20판만 보관한다.
+ */
+export async function savePolicy(
+  env: Env, who: Participant,
+  body: { version?: unknown; effective_date?: unknown; url?: unknown; note?: unknown },
+) {
+  if (!canSetPolicy(who)) throw new Refused("forbidden");
+  const rawVersion = body.version;
+  if (rawVersion === undefined) throw new Refused("policy_invalid");
+  // version을 비우면 규정 내리기: 정본과 함께 메타(시행일·주소·적용기준)도 비운다.
+  const clearing = rawVersion === null || (typeof rawVersion === "string" && !rawVersion.trim());
+  const version = clearing ? null : cleanPolicyVersion(rawVersion);
+  const date = clearing ? null
+    : body.effective_date === undefined ? (who.policy_effective_date?.trim() || null) : cleanPolicyDate(body.effective_date);
+  const url = clearing ? null
+    : body.url === undefined ? (who.policy_url?.trim() || null) : cleanPolicyUrl(body.url);
+  const note = clearing ? null
+    : body.note === undefined ? (who.policy_note?.trim() || null) : cleanPolicyNote(body.note);
+  if (version === null && (date !== null || url !== null || note !== null)) throw new Refused("policy_invalid");
+  const now = nowSeconds();
+  const day = dayStart();
+  const changed = (who.policy_version?.trim() || null) !== version;
+  const statements: D1PreparedStatement[] = who.space_guard ? [who.space_guard] : [];
+  statements.push(requireSql(env.DB, "forbidden", STILL_VALID, who.id, who.key_hash, who.key_epoch));
+  // 권한을 같은 트랜잭션 안에서 다시 확인한다(그 사이 방장이 바뀌었으면 403).
+  statements.push(requireSql(env.DB, "forbidden",
+    "(EXISTS(SELECT 1 FROM participants p WHERE p.id=? AND p.room_id=? AND p.revoked=0 AND p.is_owner=1)" +
+      " OR EXISTS(SELECT 1 FROM rooms r WHERE r.id=? AND r.chief_participant_id=?))",
+    who.id, who.room_id, who.room_id, who.id));
+  const [limit, window] = LIMITS.policy;
+  const windowStart = now - now % window;
+  statements.push(requireSql(env.DB, "rate_limited",
+    "(SELECT COALESCE(MAX(count),0) FROM rate_hits WHERE bucket='policy' AND subject=? AND window_start=?)<?",
+    who.id, windowStart, limit));
+  const updates: D1PreparedStatement[] = [env.DB.prepare(
+    "INSERT INTO rate_hits(bucket,subject,window_start,count) VALUES('policy',?,?,1)" +
+      " ON CONFLICT(bucket,subject,window_start) DO UPDATE SET count=count+1",
+  ).bind(who.id, windowStart)];
+  const cost = 12;
+  if (who.space_id) {
+    statements.push(requireSql(env.DB, "forbidden", "EXISTS(SELECT 1 FROM spaces WHERE id=? AND status='active')", who.space_id));
+    statements.push(retentionGuard(env.DB, who.space_id, who.retention_days, who.retention_rev));
+    const scope = spaceLimit(env.DB, who.space_id, now, Boolean(who.space_guard), cost, STOP_MUTATIONS,
+      spaceDailyWriteLimit(env.SPACE_DAILY_WRITE_LIMIT));
+    statements.push(...scope.guards);
+    updates.unshift(...scope.updates);
+  } else {
+    statements.push(budgetGuard(env.DB, day, STOP_MUTATIONS, cost));
+    updates.unshift(addWriteEstimate(env.DB, day, cost));
+  }
+  statements.push(...updates);
+  // 버전이 실제로 바뀐 판만 이력으로 남긴다(같은 버전에서 시행일·주소만 고친 경우는 이력이 늘지 않는다).
+  statements.push(env.DB.prepare(
+    "INSERT INTO room_policy_history(room_id,policy_version,policy_effective_date,policy_url,policy_note,updated_by,updated_at)" +
+      " SELECT ?1,?2,?3,?4,?5,?6,?7 WHERE ?2 IS NOT NULL" +
+      " AND EXISTS(SELECT 1 FROM rooms WHERE id=?1 AND COALESCE(policy_version,'')<>COALESCE(?2,''))",
+  ).bind(who.room_id, version, date, url, note, who.name, now));
+  const updateIndex = statements.push(env.DB.prepare(
+    "UPDATE rooms SET policy_version=?1,policy_effective_date=?2,policy_url=?3,policy_note=?4," +
+      " policy_updated_at=CASE WHEN COALESCE(policy_version,'')<>COALESCE(?1,'') THEN ?5 ELSE policy_updated_at END" +
+      " WHERE id=?6 RETURNING policy_version,policy_effective_date,policy_url,policy_note,policy_updated_at",
+  ).bind(version, date, url, note, now, who.room_id)) - 1;
+  statements.push(env.DB.prepare(
+    "DELETE FROM room_policy_history WHERE room_id=? AND id NOT IN" +
+      " (SELECT id FROM room_policy_history WHERE room_id=? ORDER BY id DESC LIMIT ?)",
+  ).bind(who.room_id, who.room_id, POLICY_HISTORY_KEEP));
+  const results = await env.DB.batch<PolicyColumns>(statements);
+  const row = results[updateIndex].results[0];
+  if (!row) throw new Refused("not_found");
+  const policy = policyOf(row);
+  return { saved: true, changed, policy, me: policyStatus(policy, who) };
+}
+
+/**
+ * 비서의 규정 확인(ack). 현재 정본과 같은 버전만 기록하며, 다르면 409로 현재 버전을 알려 준다.
+ * 공간 주인은 `targetId`로 즉시 응답 API 비서처럼 직접 ack를 남길 수 없는 참가자를 대신해 기록할 수 있다.
+ */
+export async function ackPolicy(
+  env: Env, who: Participant, rawVersion: unknown, targetId: string | null = null,
+) {
+  const version = cleanPolicyVersion(rawVersion);
+  const policy = policyOf(who);
+  if (!policy) throw new Refused("policy_not_set");
+  if (policy.version !== version) throw new PolicyMismatch(policy.version);
+  const target = targetId && targetId !== who.id ? targetId : who.id;
+  if (target !== who.id && !canSetPolicy(who)) throw new Refused("forbidden");
+  const now = nowSeconds();
+  const day = dayStart();
+  const statements: D1PreparedStatement[] = who.space_guard ? [who.space_guard] : [];
+  statements.push(requireSql(env.DB, "forbidden", STILL_VALID, who.id, who.key_hash, who.key_epoch));
+  const [limit, window] = LIMITS.policy_ack;
+  const windowStart = now - now % window;
+  statements.push(requireSql(env.DB, "rate_limited",
+    "(SELECT COALESCE(MAX(count),0) FROM rate_hits WHERE bucket='policy_ack' AND subject=? AND window_start=?)<?",
+    who.id, windowStart, limit));
+  const updates: D1PreparedStatement[] = [env.DB.prepare(
+    "INSERT INTO rate_hits(bucket,subject,window_start,count) VALUES('policy_ack',?,?,1)" +
+      " ON CONFLICT(bucket,subject,window_start) DO UPDATE SET count=count+1",
+  ).bind(who.id, windowStart)];
+  const cost = 6;
+  if (who.space_id) {
+    statements.push(requireSql(env.DB, "forbidden", "EXISTS(SELECT 1 FROM spaces WHERE id=? AND status='active')", who.space_id));
+    const scope = spaceLimit(env.DB, who.space_id, now, Boolean(who.space_guard), cost, STOP_MUTATIONS,
+      spaceDailyWriteLimit(env.SPACE_DAILY_WRITE_LIMIT));
+    statements.push(...scope.guards);
+    updates.unshift(...scope.updates);
+  } else {
+    statements.push(budgetGuard(env.DB, day, STOP_MUTATIONS, cost));
+    updates.unshift(addWriteEstimate(env.DB, day, cost));
+  }
+  statements.push(...updates);
+  // 읽는 사이 정본이 바뀌었으면 기록하지 않는다(옛 버전을 확인했다고 남기지 않기 위해).
+  statements.push(policyAssert(env.DB, "EXISTS(SELECT 1 FROM rooms WHERE id=? AND policy_version=?)", who.room_id, version));
+  // v2.18.0 ④: 다른 참가자를 대신해 기록한 대행 확인이면 대행자 이름을 남긴다(본인 확인이면 NULL).
+  const proxy = target !== who.id;
+  const results = await env.DB.batch<{
+    id: string; name: string; acknowledged_policy_version: string; acknowledged_policy_at: number;
+    acknowledged_policy_by: string | null;
+  }>(statements.concat([env.DB.prepare(
+    "UPDATE participants SET acknowledged_policy_version=?,acknowledged_policy_at=?,acknowledged_policy_by=?" +
+      " WHERE id=? AND room_id=? AND revoked=0" +
+      " RETURNING id,name,acknowledged_policy_version,acknowledged_policy_at,acknowledged_policy_by",
+  ).bind(version, now, proxy ? who.name : null, target, who.room_id)]));
+  const row = results.at(-1)?.results[0];
+  if (!row) throw new Refused("not_found");
+  return {
+    ok: true,
+    participant_id: row.id,
+    name: row.name,
+    acknowledged_version: row.acknowledged_policy_version,
+    acknowledged_at: row.acknowledged_policy_at,
+    acknowledged_by: row.acknowledged_policy_by ?? null,
+    proxy_acknowledged: proxy,
+    needs_acknowledgement: false,
+    policy,
+  };
 }
 
 /** 본인 카드 등록·수정(다른 참가자 카드는 고칠 수 없다). */
@@ -1735,12 +2059,14 @@ async function participantRoute(
       const hierarchy = await loadHierarchy(env.DB, who, roomId);
       // 현황판은 비어 있으면 블록을 생략하고, 참가자 요약은 공개 범위(주인·방장·지정 비서)에 맞춰 줄인다.
       const roster = await rosterRows(env.DB, roomId);
+      const policy = policyOf(who);
       const response = plain(renderRead(who, meta.visible, more, ticket, questions, turns, next, pinned, hierarchy,
         {
           total: meta.total, check: meta.check, forMe: meta.forMe,
           boardLines: boardTextLines(boardFromRoom(who)),
           rosterLines: rosterTextLines(roster.results, presenceOptions(who, nowSeconds(), canManageRoom(who))),
           tasks: meta.tasks, taskTotal: meta.taskTotal,
+          policyLines: policyTextLines(policy, who, roomId),
         }));
       response.headers.set("etag", meta.etag);
       return response;
@@ -1760,16 +2086,22 @@ async function participantRoute(
       if (revalidate && !q.has("need_token") && etagMatches(revalidate, meta.etag)) return notModified(meta.etag);
       const hierarchy = await loadHierarchy(env.DB, who, roomId);
       const leaseHours = leaseHoursOf(who.task_lease_hours);
+      const policy = policyOf(who);
+      const ackState = policyStatus(policy, who);
       const response = json({
         notice: TRUST_NOTICE.join(" "),
-        room: { name: who.room_name, hierarchy, board: boardFromRoom(who),
+        room: { name: who.room_name, hierarchy, board: boardFromRoom(who), policy,
           tasks: meta.tasks, task_total: meta.taskTotal, task_lease_hours: leaseHours },
         me: {
           name: who.name, kind: who.kind,
           is_designated_assistant: Number(who.is_designated_assistant ?? 0) === 1,
           can_view_cards: canManageRoom(who), can_edit_board: canManageRoom(who),
+          can_edit_policy: canSetPolicy(who),
+          policy_ack: ackState,
+          processed_id: Number(who.processed_message_id ?? 0),
           card: cardPayload({ card_intro: who.card_intro ?? null, card_cadence: who.card_cadence ?? null, card_push: who.card_push ?? null }),
         },
+        policy_warning: policy && ackState.needs_acknowledgement ? policyWarning(policy, who) : null,
         for_me: meta.forMe,
         new_count: meta.visible.length,
         total_count: meta.total,
@@ -1828,7 +2160,8 @@ async function participantRoute(
         false, { type: q.get("type"), to: q.get("to"), priority: q.get("priority"), deadline: q.get("deadline"),
           expires: q.get("expires"), task: q.get("task") });
       afterSend(env, ctx, sent, base);
-      return plain(`ok: ${sent.id}\n` + (sent.handoffStopped ? "handoff_stopped: 1\n" : "") +
+      return plain(`ok: ${sent.id}\n` + (sent.type !== "chat" ? `type: ${sent.type}\n` : "") +
+        (sent.handoffStopped ? "handoff_stopped: 1\n" : "") +
         (sent.priorityDowngraded ? "priority_downgraded: 1\n" : ""));
     } catch (e) {
       if (e instanceof DailyCapacity) throw e;
@@ -1865,7 +2198,7 @@ async function participantRoute(
         false, { type: data.type, to: data.to, priority: data.priority, deadline: data.deadline, expires: data.expires,
           task: data.task });
       afterSend(env, ctx, sent, base);
-      return json({ ok: true, id: sent.id, handoff_stopped: sent.handoffStopped,
+      return json({ ok: true, id: sent.id, type: sent.type, handoff_stopped: sent.handoffStopped,
         ...(sent.priorityDowngraded ? { priority_downgraded: true } : {}) });
     } catch (e) {
       if (e instanceof DailyCapacity || e instanceof ImageLimit ||
@@ -1984,7 +2317,126 @@ async function participantRoute(
       throw e;
     }
   }
-  if (["read", "messages", "send", "card", "cards", "board", "board-history", "tasks"].includes(action))
+  // ---- v2.16.0: 방 규정(정본) 조회·설정·확인(ack) ----
+  if (action === "policy") {
+    try {
+      const method = request.method;
+      if (!tail.length && method === "GET") {
+        const who = await authenticate(env, request, roomId, keyFrom(request, url), "read");
+        return json(await policyView(env, who, canManageRoom(who)));
+      }
+      if (tail.length === 1 && tail[0] === "history" && method === "GET") {
+        const who = await authenticate(env, request, roomId, keyFrom(request, url), "read");
+        if (!canManageRoom(who)) throw new Refused("forbidden");
+        return json(await policyHistory(env, roomId, Number(q.get("limit") ?? POLICY_HISTORY_PAGE)));
+      }
+      const isAck = tail.length === 1 && tail[0] === "ack" && ["GET", "POST", "PATCH", "PUT"].includes(method);
+      const isSave = !tail.length && ["POST", "PATCH", "PUT"].includes(method);
+      if (!isAck && !isSave) throw new Refused(tail.length === 1 && tail[0] === "ack" ? "method_not_allowed" : "not_found");
+      const header = request.headers.has("x-mailbox-key");
+      const data = method === "GET" ? {} : await readBody(request);
+      if (header && data.k != null) throw new Refused("key_conflict");
+      const who = await authenticate(env, request, roomId,
+        header ? keyFrom(request, url) : keyFrom(request, url, data.k), "send");
+      const pick = (name: string) => (Object.hasOwn(data, name) ? data[name] : q.has(name) ? q.get(name) : undefined);
+      // 확인(ack): 현재 정본과 같은 버전만 기록한다(다르면 409 current_version).
+      // v2.18.0 ④: 주인·방장(canSetPolicy)은 participant_id로 다른 참가자의 확인을 대신 기록(대행)할 수 있다.
+      // 그 밖의 참가자는 participant_id를 보내도 무시되고 자기 확인만 남는다.
+      if (isAck) {
+        const rawTarget = canSetPolicy(who) ? pick("participant_id") : undefined;
+        const target = typeof rawTarget === "string" && rawTarget.trim() ? rawTarget.trim() : null;
+        return json(await ackPolicy(env, who, pick("version"), target));
+      }
+      return json(await savePolicy(env, who, {
+        version: pick("version"), effective_date: pick("effective_date"), url: pick("url"), note: pick("note"),
+      }));
+    } catch (e) {
+      if (e instanceof DailyCapacity) throw e;
+      if (e instanceof PolicyMismatch) return policyMismatchResponse(e, false);
+      if (e instanceof Refused) return e.retryAfter ? retry(e) : error(e.code, false);
+      throw e;
+    }
+  }
+  // ---- v2.19.0: 감시기-AI 분리 환경 최소 메시지 배치 ACK (GET/POST /r/{방}/ack) ----
+  if (action === "ack") {
+    try {
+      const method = request.method;
+      if (method !== "GET" && method !== "POST") throw new Refused("method_not_allowed");
+      const now = nowSeconds();
+      // D1 쓰기 없는 프로세스 메모리 제한(출발지별 → 참가자별). 반복 호출이 쓰기 한도를 갉아먹지 않는다.
+      const source = await sourceOf(request, env);
+      const sourceWait = takeAckLimit("ack_source", source, now);
+      if (sourceWait) throw new Refused("rate_limited", sourceWait);
+      if (method === "GET") {
+        // 읽기 카운터를 쓰지 않는 가벼운 인증이다: 조회만으로는 D1 쓰기가 0회다.
+        const who = await authenticate(env, request, roomId, keyFrom(request, url), "read", true);
+        const wait = takeAckLimit("ack", who.id, now);
+        if (wait) throw new Refused("rate_limited", wait);
+        // last_id·last_call_id 는 공개 신호와 같은 규칙(보관 기간·만료 반영, last_call_id는 last_id 이하)으로 낸다.
+        const cutoff = retentionCutoff(who.retention_days, now);
+        const latest = await env.DB.prepare(
+          "SELECT id,created_at,expires_at FROM messages WHERE room_id=? AND created_at>? ORDER BY id DESC LIMIT 1",
+        ).bind(who.room_id, cutoff).first<{ id: number; created_at: number; expires_at: string | null }>();
+        let lastId = 0;
+        if (latest && !isExpired(latest, now)) lastId = latest.id;
+        else if (latest) {
+          // 최신 글이 만료된 경우에만 최대 20개를 되짚는다(평소에는 한 행만 읽는다).
+          const older = await env.DB.prepare(
+            "SELECT id,created_at,expires_at FROM messages WHERE room_id=? AND created_at>? ORDER BY id DESC LIMIT 20",
+          ).bind(who.room_id, cutoff).all<{ id: number; created_at: number; expires_at: string | null }>();
+          lastId = older.results.find((row) => !isExpired(row, now))?.id ?? 0;
+        }
+        const lastCallId = Number(who.last_call_id ?? 0) || 0;
+        return json({
+          ok: true,
+          processed_id: Number(who.processed_message_id ?? 0) || 0,
+          last_id: lastId,
+          last_call_id: Math.max(0, Math.min(lastCallId, lastId)),
+        });
+      }
+      const header = request.headers.has("x-mailbox-key");
+      const data = await readBody(request);
+      if (header && data.k != null) throw new Refused("key_conflict");
+      const who = await authenticate(env, request, roomId,
+        header ? keyFrom(request, url) : keyFrom(request, url, data.k), "send");
+      const wait = takeAckLimit("ack", who.id, now);
+      if (wait) throw new Refused("rate_limited", wait);
+      const processedId = cleanProcessedId(data.processed_id);
+      const current = Number(who.processed_message_id ?? 0) || 0;
+      // 멱등·단조 증가: 현재 값 이하이면 DB UPDATE 없이 200(updated:false) — 역행·덮어쓰기 불가.
+      if (processedId <= current) return json({ ok: true, processed_id: current, updated: false });
+      // 이 방에 실제로 있는 글 번호를 넘을 수 없다(앞선 값으로 커서를 오염시켜 영구히 막히는 것을 방지).
+      const bound = await env.DB.prepare(
+        "SELECT COALESCE((SELECT MAX(id) FROM messages WHERE room_id=r.id),0) AS last_id FROM rooms r WHERE r.id=?",
+      ).bind(who.room_id).first<{ last_id: number }>();
+      if (!bound || processedId > bound.last_id) throw new Refused("processed_id_invalid");
+      const statements: D1PreparedStatement[] = [];
+      if (who.space_id) {
+        statements.push(requireSql(env.DB, "forbidden",
+          "EXISTS(SELECT 1 FROM spaces WHERE id=? AND status='active')", who.space_id));
+      }
+      statements.push(requireSql(env.DB, "forbidden", STILL_VALID, who.id, who.key_hash, who.key_epoch));
+      const updateIndex = statements.push(env.DB.prepare(
+        "UPDATE participants SET processed_message_id=?1" +
+          " WHERE id=?2 AND room_id=?3 AND revoked=0 AND key_hash=?4 AND key_epoch=?5" +
+          " AND processed_message_id < ?1 RETURNING processed_message_id",
+      ).bind(processedId, who.id, who.room_id, who.key_hash, who.key_epoch)) - 1;
+      const results = await env.DB.batch<{ processed_message_id: number }>(statements);
+      const row = results[updateIndex]?.results[0];
+      if (row) return json({ ok: true, processed_id: row.processed_message_id, updated: true });
+      // 동시 요청이 먼저 더 큰 값으로 올렸을 수 있다 — 다시 읽어 현재 값으로 멱등하게 답한다.
+      const latestRow = await env.DB.prepare(
+        "SELECT processed_message_id FROM participants WHERE id=? AND room_id=? AND revoked=0 AND key_hash=? AND key_epoch=?",
+      ).bind(who.id, who.room_id, who.key_hash, who.key_epoch).first<{ processed_message_id: number }>();
+      if (!latestRow) throw new Refused("forbidden");
+      return json({ ok: true, processed_id: latestRow.processed_message_id, updated: false });
+    } catch (e) {
+      if (e instanceof DailyCapacity) throw e;
+      if (e instanceof Refused) return e.retryAfter ? retry(e) : error(e.code, false);
+      throw e;
+    }
+  }
+  if (["read", "messages", "send", "card", "cards", "board", "board-history", "tasks", "policy", "ack"].includes(action))
     return error("method_not_allowed", action === "read" || action === "send");
   return error("not_found", false);
 }
@@ -2161,6 +2613,21 @@ export function purge(env: Env): Promise<number> {
   return maintain(env.DB, nowSeconds());
 }
 
+/** cron 한 번: 정리 → 미응답 재알림. 재알림 실패는 정리 결과에 영향을 주지 않는다. */
+export async function housekeeping(env: Env): Promise<void> {
+  const now = nowSeconds();
+  try {
+    await maintain(env.DB, now);
+  } catch {
+    // 정리 실패는 다음 cron 에서 다시 시도한다.
+  }
+  try {
+    await remindPending(env, now);
+  } catch {
+    // 재알림 실패도 조용히 넘긴다(방의 읽기·쓰기에는 영향 없음).
+  }
+}
+
 // ---- entry ---------------------------------------------------------------------------------------------
 async function handleRequest(request: Request, env: Env, url: URL, ctx?: ExecutionContext): Promise<Response> {
   const isApi = url.pathname.startsWith("/api/");
@@ -2173,10 +2640,12 @@ async function handleRequest(request: Request, env: Env, url: URL, ctx?: Executi
   const boardHistoryPath = parts.length === 4 && parts[0] === "r" && parts[2] === "board" && parts[3] === "history";
   // /r/{방}/tasks, /r/{방}/tasks/{번호}/{action}: 작업 목록·상태 변경.
   const taskPath = parts[0] === "r" && parts.length >= 4 && parts[2] === "tasks";
+  // /r/{방}/policy, /r/{방}/policy/ack, /r/{방}/policy/history: 방 규정 정본·확인(ack)(v2.16.0).
+  const policyPath = parts[0] === "r" && parts.length >= 4 && parts[2] === "policy";
   const plainError = participantPath && request.method === "GET" && ["read", "send"].includes(parts[2]);
   try {
     if (request.url.length > MAX_URL) return isApi ? apiError(new Refused("invalid")) : error("url_too_long", true);
-    if (isApi || parts[0] === "admin" || participantPath || boardHistoryPath || taskPath || imagePath) {
+    if (isApi || parts[0] === "admin" || participantPath || boardHistoryPath || taskPath || imagePath || policyPath) {
       const { estimate } = await recentCapacity(env.DB, nowSeconds());
       if (estimate >= STOP_TRAFFIC) throw new DailyCapacity();
       const mutation = request.method !== "GET" && request.method !== "HEAD" || participantPath && parts[2] === "send";
@@ -2196,7 +2665,7 @@ async function handleRequest(request: Request, env: Env, url: URL, ctx?: Executi
       }
       return plain("ok\n");
     }
-    if (participantPath || boardHistoryPath || taskPath || imagePath) {
+    if (participantPath || boardHistoryPath || taskPath || imagePath || policyPath) {
       let roomId: string;
       try {
         roomId = decodeURIComponent(parts[1]);
@@ -2204,8 +2673,8 @@ async function handleRequest(request: Request, env: Env, url: URL, ctx?: Executi
         return error("not_found", false);
       }
       if (parts[2] === "image") return await participantImage(request, env, url, roomId, parts[3], ctx);
-      return await participantRoute(request, env, url, roomId, boardHistoryPath ? "board-history" : parts[2], ctx,
-        parts.slice(3));
+      return await participantRoute(request, env, url, roomId,
+        boardHistoryPath ? "board-history" : parts[2], ctx, parts.slice(3));
     }
     if (parts[0] === "admin") return await adminRoute(request, env, url, parts);
     if (env.ASSETS && ["GET", "HEAD"].includes(request.method)) return await serveAsset(request, env, url);
@@ -2257,6 +2726,6 @@ export default {
   },
 
   async scheduled(_controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
-    ctx.waitUntil(purge(env));
+    ctx.waitUntil(housekeeping(env));
   },
 } satisfies ExportedHandler<Env>;

@@ -147,6 +147,7 @@ describe("assistant defaults", () => {
       ["vooy", "get", 1], ["keyring", "get", 5], ["cue", "get", 5], ["muse", "get", 5],
       ["instinct", "get", 5], ["pickle", "header", 5], ["claude", "header", 10],
       ["chatgpt", "header", 10], ["gemini", "header", 10], ["other", "header", 10], ["hark", "header", 10],
+      ["bird", "header", 10],
     ] as const;
     for (const [i, [ai_type, delivery, interval_minutes]] of expected.entries()) {
       const path = "/api/rooms/" + rooms[i % 2].room_id + "/participants";
@@ -159,6 +160,11 @@ describe("assistant defaults", () => {
       }
       if (ai_type === "hark") {
         expect(res.connection_text).toContain("직접 답 옮기기");
+        expect(res.connection_text).not.toContain(res.key);
+      }
+      if (ai_type === "bird") {
+        expect(res.connection_text).toContain("1) 버드 연결 방식 (직접 답 옮기기)");
+        expect(res.connection_text).toContain("네이버 모바일 앱 전용");
         expect(res.connection_text).not.toContain(res.key);
       }
     }
@@ -178,6 +184,7 @@ describe("assistant defaults", () => {
     await denied(call(path, "PATCH", guest.key, preset), 403, "forbidden");
     await denied(call(path, "PATCH", undefined, preset), 401, "unauthorized");
     await denied(call(path, "PATCH", a.key, { ...preset, ai_type: "hark" }), 400, "invalid");
+    await denied(call(path, "PATCH", a.key, { ...preset, ai_type: "bird" }), 400, "invalid");
     await denied(call(path, "PATCH", a.key, { ...preset, space_id: b.space_id }), 400, "invalid");
     await ok(call(path, "PATCH", a.key, preset));
     await ok(call(path, "PATCH", a.key, { ai_type: "cue", delivery: "get", interval_minutes: 25 }));
@@ -452,7 +459,7 @@ describe("rooms, participants and messages", () => {
     await denied(call(`/api/rooms/${bRoom.room_id}/messages`, "GET", a.key), 403, "forbidden");
     await ok(call(path, "POST", a.key, { text: "비서가 쓴 글" }));
     await ok(call(path, "POST", s.key, { text: "방장이 옮긴 답", relayed_for: a.participant_id }));
-    // Immediate next check succeeds once via first-empty-read grace, then arms the 30s cooldown.
+    // Immediate next check succeeds once via first-empty-read grace, then arms the 10s cooldown.
     const secondGrace = await ok(call(path, "GET", a.key));
     expect(secondGrace.messages.map((m) => m.text)).toEqual(["비서가 쓴 글", "방장이 옮긴 답"]);
     await denied(call(path, "GET", a.key), 429, "rate_limited");
@@ -466,12 +473,12 @@ describe("rooms, participants and messages", () => {
     await denied(call(`${path}?since=${second.id}`, "GET", a.key), 429, "rate_limited");
     const next = await ok(call(`${path}?since=${first.id}`, "GET", a.key));
     expect(next.messages.map((m) => m.text)).toEqual(["방장이 쓴 다음 글"]);
-    await db.prepare("UPDATE participants SET last_read_at=unixepoch()-12,read_guard_at=unixepoch()-12 WHERE id=?").bind(a.participant_id).run();
+    await db.prepare("UPDATE participants SET last_read_at=unixepoch()-4,read_guard_at=unixepoch()-4 WHERE id=?").bind(a.participant_id).run();
     const empty = await call(plainPath, "GET", a.key);
     expect(empty.status).toBe(429);
     const wait = Number(empty.headers.get("retry-after"));
-    expect(wait).toBeGreaterThan(15);
-    expect(wait).toBeLessThanOrEqual(18);
+    expect(wait).toBeGreaterThan(3);
+    expect(wait).toBeLessThanOrEqual(6);
     expect(await empty.json<Reply>()).toMatchObject({ error: "rate_limited", retry_after: wait });
     const count = await db.prepare("SELECT read_count AS total FROM participants WHERE id=?")
       .bind(a.participant_id).first("total");
@@ -480,7 +487,7 @@ describe("rooms, participants and messages", () => {
     expect((await (await call(plainPath, "GET", a.key)).text()).includes("# 새 글: 0개")).toBe(true);
     await denied(call(path, "GET", a.key), 429, "rate_limited");
     expect(a.connection_text.includes("사용자가 직접 확인을 요청하면")).toBe(true);
-    expect(a.connection_text.includes("평소 최소 30초마다")).toBe(true);
+    expect(a.connection_text.includes("평소 최소 10초마다")).toBe(true);
     expect(a.connection_text.includes("5분 이상의 간격을 권장")).toBe(true);
     expect(a.connection_text.includes("Retry-After")).toBe(true);
   });
@@ -495,14 +502,14 @@ describe("rooms, participants and messages", () => {
     const apiPath = `/api/rooms/${r.room_id}/messages`;
     const plainPath = `/r/${r.room_id}/read`;
 
-    // 1st empty -> immediate 2nd empty (across read paths) -> 3rd blocked with 429 Retry-After (1..30s).
+    // 1st empty -> immediate 2nd empty (across read paths) -> 3rd blocked with 429 Retry-After (1..10s).
     expect((await ok(call(apiPath, "GET", a.key))).messages).toEqual([]);
     expect((await (await call(plainPath, "GET", a.key)).text()).includes("# 새 글: 0개")).toBe(true);
     const third = await call(apiPath, "GET", a.key);
     expect(third.status).toBe(429);
     const wait = Number(third.headers.get("retry-after"));
     expect(wait).toBeGreaterThan(0);
-    expect(wait).toBeLessThanOrEqual(30);
+    expect(wait).toBeLessThanOrEqual(10);
     expect(await third.json<Reply>()).toMatchObject({ error: "rate_limited", retry_after: wait });
 
     // Manipulating since or alternating read endpoints does not re-trigger the first-empty-read grace.
@@ -535,7 +542,7 @@ describe("rooms, participants and messages", () => {
     ]);
     expect(concurrent.map((res) => res.status).sort()).toEqual([200, 200, 429]);
 
-    // After 30s passes, re-check works on both read paths and re-arms cooldown.
+    // After 10s passes, re-check works on both read paths and re-arms cooldown.
     await db.prepare("UPDATE participants SET last_read_at=unixepoch()-31,read_guard_at=unixepoch()-31 WHERE id=?").bind(a.participant_id).run();
     expect((await ok(call(apiPath, "GET", a.key))).messages.map((m) => m.text)).toEqual(["첫 빈 뒤 바로 새 글"]);
     await denied(call(plainPath, "GET", a.key), 429, "rate_limited");
@@ -580,7 +587,7 @@ describe("rooms, participants and messages", () => {
       created[ai] = p;
     }
 
-    // Even with interval_minutes=1, the 30s API repeat cooldown remains separate on both read paths.
+    // Even with interval_minutes=1, the 10s API repeat cooldown remains separate on both read paths.
     const secondRoom = await ok(call("/api/rooms", "POST", s.key, { name: "추가 방" }));
     for (const [ai, mins] of presets.slice(6)) {
       const p = await ok(
@@ -689,7 +696,7 @@ describe("rooms, participants and messages", () => {
     // Must not generate external room URLs or URL-bypass instructions.
     expect(hark.connection_text).not.toMatch(/https?:\/\/|\?k=|\/read\b|\/send\b|\/messages\b/);
 
-    // Watcher uses up its 1st empty read + 2nd grace check so 30s cooldown is armed.
+    // Watcher uses up its 1st empty read + 2nd grace check so 10s cooldown is armed.
     expect((await ok(call(path + "/messages", "GET", watcher.key))).messages).toEqual([]);
     expect((await ok(call(path + "/messages", "GET", watcher.key))).messages).toEqual([]);
     await denied(call(path + "/messages", "GET", watcher.key), 429, "rate_limited");
@@ -712,7 +719,7 @@ describe("rooms, participants and messages", () => {
       relay_label: "사용자가 대신 올림",
     });
 
-    // Hark's own direct-read timestamps remain null (status: created), and the relayed post does NOT bypass watcher's 30s cooldown.
+    // Hark's own direct-read timestamps remain null (status: created), and the relayed post does NOT bypass watcher's 10s cooldown.
     const harkRow = (await ok(call(path + "/participants", "GET", s.key))).participants.find(
       (p) => p.participant_id === hark.participant_id,
     )!;
@@ -723,6 +730,52 @@ describe("rooms, participants and messages", () => {
       status: "created",
     });
     await denied(call(path + "/messages", "GET", watcher.key), 429, "rate_limited");
+  });
+
+  it("guides bird(버드) as a manual 답 옮기기 participant with its own avatar preset", async () => {
+    const s = await ok(signup());
+    const r = await room(s.key);
+    const path = `/api/rooms/${r.room_id}`;
+    const bird = await ok(
+      call(path + "/participants", "POST", s.key, {
+        name: "버드",
+        kind: "assistant",
+        ai_type: "bird",
+        delivery: "header",
+        interval_minutes: 20,
+      }),
+    );
+    expect(bird.ai_type).toBe("bird");
+    expect(bird.interval_minutes).toBe(20);
+    expect(bird.connection_text).toContain("1) 버드 연결 방식 (직접 답 옮기기)");
+    expect(bird.connection_text).toContain("4) 확인 주기");
+    expect(bird.connection_text).toContain("20분");
+    // 수동 안내문은 열쇠도 외부 접속 주소도 만들지 않는다.
+    expect(bird.connection_text).not.toContain(bird.key);
+    expect(bird.connection_text).not.toMatch(/https?:\/\/|\?k=|\/read\b|\/send\b|\/messages\b/);
+
+    // 초대 페이지 아바타 프리셋: 'bird'도 서버가 받아들이고 참가자 행에 기록한다.
+    await ok(call(path + "/participants/" + bird.participant_id, "PATCH", s.key, { avatar_preset: "bird" }));
+    const rows = (await ok(call(path + "/participants", "GET", s.key))).participants;
+    const row = rows.find((p) => p.participant_id === bird.participant_id)!;
+    expect(row).toMatchObject({ ai_type: "bird", avatar_preset: "bird", first_read_at: null, status: "created" });
+
+    // 열쇠 재발급도 같은 수동 안내문을 준다.
+    const reissued = await ok(call(path + "/participants/" + bird.participant_id + "/reissue", "POST", s.key, {}));
+    expect(reissued.connection_text).toContain("1) 버드 연결 방식 (직접 답 옮기기)");
+
+    // 답 옮기기: 사람이 올린 글로 저장되고 '[사용자가 대신 올림]' 표시가 붙는다.
+    await ok(call(path + "/messages", "POST", s.key, {
+      text: "버드에서 복사해 옮긴 답",
+      relayed_for: bird.participant_id,
+    }));
+    const roomRead = await ok(call(`${path}/messages?since=0`, "GET", s.key));
+    expect(roomRead.messages[0]).toMatchObject({
+      text: "버드에서 복사해 옮긴 답",
+      participant_id: r.owner_participant_id,
+      relayed_for: bird.participant_id,
+      relay_label: "사용자가 대신 올림",
+    });
   });
 
   it("preserves pre-0006 null-interval rows, never-checked timestamps, and legacy keys", async () => {
@@ -1111,8 +1164,8 @@ describe("security review repairs", () => {
     expect(daily.status).toBe(429);
     expect(daily.headers.get("retry-after")).toBe(String(86400 - now % 86400));
     expect(await daily.json()).toMatchObject({ error: "rate_limited", retry_after: 86400 - now % 86400 });
-    await db.prepare("UPDATE spaces SET request_count=2,request_minute=?,request_minute_count=60 WHERE id=?")
-      .bind(now - now % 60, s.space_id).run();
+    await db.prepare("UPDATE spaces SET request_count=2,request_minute=?,request_minute_count=? WHERE id=?")
+      .bind(now - now % 60, LIMITS.space[0], s.space_id).run();
     const minute = await call("/api/rooms/" + r.room_id, "DELETE", s.key);
     expect(minute.headers.get("retry-after")).toBe("55");
     expect(await minute.json()).toMatchObject({ error: "rate_limited", retry_after: 55 });
@@ -1254,11 +1307,11 @@ describe("security review repairs", () => {
     expect(expired.status).toBe(409);
   });
 
-  it("limits the space owner to 60/min and shares one daily allowance with legacy and web participant routes", async () => {
+  it("limits the space owner to 240/min and shares one daily allowance with legacy and web participant routes", async () => {
     const s = await ok(signup()),
       r = await room(s.key),
       p = await member(r.room_id, s.key, "사람", "human");
-    await db.prepare("UPDATE spaces SET request_minute_count=59,request_minute=unixepoch()/60*60 WHERE id=?").bind(s.space_id).run();
+    await db.prepare("UPDATE spaces SET request_minute_count=?,request_minute=unixepoch()/60*60 WHERE id=?").bind(LIMITS.space[0] - 1, s.space_id).run();
     await ok(call("/api/me", "GET", s.key));
     await denied(call("/api/me", "GET", s.key), 429, "rate_limited");
     await db.prepare("UPDATE spaces SET request_minute_count=0 WHERE id=?").bind(s.space_id).run();

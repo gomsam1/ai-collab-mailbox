@@ -1,7 +1,10 @@
-// 공개 신호 주소(Public Signal URL) — 로그인·열쇠 없이 "마지막 글 번호"와 "마지막 글 시각" 두 가지만 보여 주는 창구.
+// 공개 신호 주소(Public Signal URL) — 로그인·열쇠 없이 "마지막 글 번호"와 "마지막 글 시각",
+// 그리고 v2.18.0부터 "마지막 호출 글 번호(last_call_id)"를 보여 주는 창구.
 // 여러 비서가 1분마다 새 글을 확인할 때 방 열쇠를 나눠 주지 않아도 되게 하려고 만든 주소다.
 //   - 토큰은 `sig_` + 32바이트 URL-safe 난수(추측 불가). D1 에는 SHA-256 해시만 두고, 원문은 발급·교체 응답에서 한 번만 보인다.
-//   - 응답은 last_id·last_created_at 두 필드뿐이다. 글 본문·작성자·방 ID·방 이름·참가자는 어떤 경우에도 넣지 않는다.
+//   - 응답은 last_id·last_created_at·last_call_id 세 필드뿐이다. 글 본문·작성자·방 ID·방 이름·참가자는 어떤 경우에도 넣지 않는다.
+//   - last_call_id 는 사람 글·질문 라우팅·공지처럼 실제 호출이 일어난 글에서만 올라가고(rooms.last_call_id),
+//     보관 기간이 지난 글이 있으면 min(last_call_id, last_id) 로 잘라 준다.
 //   - 속도 제한은 D1 쓰기를 쓰지 않는 프로세스 메모리 고정 창이다. 공개 주소가 서비스의 하루 쓰기 한도를 갉아먹거나
 //     그 한도를 남용 수단으로 만들지 못하게 하기 위해서다(요청마다 남는 것은 방 조회 1~2회의 읽기뿐).
 
@@ -65,9 +68,9 @@ function tooMany(retryAfter: number): Response {
 
 const notFound = () => json({ error: "not_found" }, 404);
 
-/** 이 두 필드 외에는 아무것도 넣지 않는다. */
-const signalBody = (lastId: number, lastCreatedAt: number | null) =>
-  json({ last_id: lastId, last_created_at: lastCreatedAt });
+/** 이 세 필드 외에는 아무것도 넣지 않는다. last_call_id는 마지막으로 읽을 수 있는 글 번호로 자른다. */
+const signalBody = (lastId: number, lastCreatedAt: number | null, lastCallId: number) =>
+  json({ last_id: lastId, last_created_at: lastCreatedAt, last_call_id: Math.max(0, Math.min(lastCallId, lastId)) });
 
 type MessageRow = { id: number; created_at: number; expires_at: string | null };
 
@@ -86,20 +89,21 @@ export async function signalRoute(request: Request, env: Env, token: string): Pr
   // 닫힌 방은 owner_id 가 '!closed-room' 이라 공간과 이어지지 않으므로 여기서 걸러진다.
   const room = await db
     .prepare(
-      "SELECT r.id AS room_id, COALESCE(?2-s.retention_days*86400,?3) AS cutoff FROM rooms r" +
+      "SELECT r.id AS room_id, r.last_call_id AS last_call_id, COALESCE(?2-s.retention_days*86400,?3) AS cutoff FROM rooms r" +
         " JOIN spaces s ON s.id=r.owner_id WHERE r.signal_token_hash=?1 AND s.status='active'",
     )
     .bind(tokenHash, now, Number.MIN_SAFE_INTEGER)
-    .first<{ room_id: string; cutoff: number }>();
+    .first<{ room_id: string; cutoff: number; last_call_id: number | null }>();
   if (!room) return notFound();
+  const lastCallId = Number(room.last_call_id ?? 0) || 0;
 
   // 보관 기간이 지나 읽기에도 보이지 않는 글은 '삭제된 글'로 본다.
   const latest = await db
     .prepare("SELECT id,created_at,expires_at FROM messages WHERE room_id=? AND created_at>? ORDER BY id DESC LIMIT 1")
     .bind(room.room_id, room.cutoff)
     .first<MessageRow>();
-  if (!latest) return signalBody(0, null);
-  if (!isExpired(latest, now)) return signalBody(latest.id, latest.created_at);
+  if (!latest) return signalBody(0, null, lastCallId);
+  if (!isExpired(latest, now)) return signalBody(latest.id, latest.created_at, lastCallId);
 
   // 최신 글이 만료된 경우에만 몇 개 더 되짚는다(평소에는 한 행만 읽는다).
   const older = await db
@@ -107,5 +111,5 @@ export async function signalRoute(request: Request, env: Env, token: string): Pr
     .bind(room.room_id, room.cutoff, EXPIRED_LOOKBACK)
     .all<MessageRow>();
   const usable = older.results.find((row) => !isExpired(row, now));
-  return usable ? signalBody(usable.id, usable.created_at) : signalBody(0, null);
+  return usable ? signalBody(usable.id, usable.created_at, lastCallId) : signalBody(0, null, lastCallId);
 }
