@@ -58,9 +58,9 @@ async function fixture() {
   const owner = await ok(signup());
   const room = await newRoom(owner.key);
   const muse = await addMember(room.room_id, owner.key, { name: "뮤즈", ai_type: "muse" });
-  const dori = await addMember(room.room_id, owner.key, { name: "도리", ai_type: "pickle" });
+  const assistantA = await addMember(room.room_id, owner.key, { name: "비서A", ai_type: "pickle" });
   const guest = await addMember(room.room_id, owner.key, { name: "손님", kind: "human" });
-  return { owner, room, muse, dori, guest };
+  return { owner, room, muse, assistantA, guest };
 }
 
 beforeEach(async () => {
@@ -129,13 +129,13 @@ describe("작업 맡기·풀기·중복 맡기", () => {
   });
 
   it("refuses a second claim with 409 and tells who holds it, and lets another take it after release", async () => {
-    const { owner, room, muse, dori } = await fixture();
+    const { owner, room, muse, assistantA } = await fixture();
     const sent = await ok(send(room.room_id, owner.key, { text: "기사 3건 정리", type: "task" }));
 
     const claimed = await ok(claim(room.room_id, muse.key, sent.id));
     expect(claimed.task).toMatchObject({ id: sent.id, status: "claimed", assignee_name: "뮤즈", is_mine: true });
 
-    const second = await claim(room.room_id, dori.key, sent.id);
+    const second = await claim(room.room_id, assistantA.key, sent.id);
     expect(second.status).toBe(409);
     expect(await second.json<Json>()).toMatchObject({
       error: "task_taken", message_id: sent.id, status: "claimed", status_label: "맡음", assignee: "뮤즈",
@@ -144,23 +144,23 @@ describe("작업 맡기·풀기·중복 맡기", () => {
     // 담당자가 풀면 다른 비서가 맡을 수 있다.
     const released = await ok(taskAction(room.room_id, muse.key, sent.id, "release"));
     expect(released.task).toMatchObject({ status: "received", assignee_name: null, can_take: true });
-    const doriClaim = await ok(taskAction(room.room_id, dori.key, sent.id, "claim"));
-    expect(doriClaim.task).toMatchObject({ status: "claimed", assignee_name: "도리" });
+    const assistantAClaim = await ok(taskAction(room.room_id, assistantA.key, sent.id, "claim"));
+    expect(assistantAClaim.task).toMatchObject({ status: "claimed", assignee_name: "비서A" });
 
     // 다른 비서의 작업은 함부로 풀 수 없다(담당자·관리자가 아님).
     await denied(taskAction(room.room_id, muse.key, sent.id, "release"), 409, "task_taken");
     // 방장이라도 살아 있는 남의 작업은 빼앗지 않는다(맡기는 409, 완료·취소는 가능).
     await denied(taskAction(room.room_id, owner.key, sent.id, "claim"), 409, "task_taken");
-    expect((await ok(taskList(room.room_id, owner.key))).tasks[0]).toMatchObject({ assignee_name: "도리" });
+    expect((await ok(taskList(room.room_id, owner.key))).tasks[0]).toMatchObject({ assignee_name: "비서A" });
     // 없는 작업·잘못된 번호
-    await denied(taskAction(room.room_id, dori.key, 999_999, "claim"), 404, "task_not_found");
-    await denied(call(`/api/rooms/${room.room_id}/messages`, "POST", dori.key, { type: "claim", task: "abc" }), 400, "task_invalid");
+    await denied(taskAction(room.room_id, assistantA.key, 999_999, "claim"), 404, "task_not_found");
+    await denied(call(`/api/rooms/${room.room_id}/messages`, "POST", assistantA.key, { type: "claim", task: "abc" }), 400, "task_invalid");
   });
 
   it("accepts the address(GET) way with the confirmation value once", async () => {
-    const { owner, room, dori } = await fixture();
+    const { owner, room, assistantA } = await fixture();
     const getDori = await addMember(room.room_id, owner.key, { name: "게터", delivery: "get" });
-    void dori;
+    void assistantA;
     const sent = await ok(send(room.room_id, owner.key, { text: "제안서 발송", type: "task" }));
     const k = encodeURIComponent(getDori.key);
 
@@ -236,10 +236,10 @@ describe("진전·완료 보고", () => {
   });
 
   it("does not hijack a task another assistant holds when a plain reply arrives", async () => {
-    const { owner, room, muse, dori } = await fixture();
+    const { owner, room, muse, assistantA } = await fixture();
     const sent = await ok(send(room.room_id, owner.key, { text: "발행 준비", type: "task" }));
     await ok(claim(room.room_id, muse.key, sent.id));
-    await ok(send(room.room_id, dori.key, { text: "저도 볼게요", reply_to: sent.id }));
+    await ok(send(room.room_id, assistantA.key, { text: "저도 볼게요", reply_to: sent.id }));
     const row = await db.prepare("SELECT status,assignee_name FROM room_tasks WHERE message_id=?").bind(sent.id)
       .first<{ status: string; assignee_name: string }>();
     expect(row).toMatchObject({ status: "claimed", assignee_name: "뮤즈" });
@@ -248,7 +248,7 @@ describe("진전·완료 보고", () => {
 
 describe("맡기 만료(임대) 표시와 인계", () => {
   it("marks 맡기 만료 가능 after task_lease_hours without progress and lets another assistant take it", async () => {
-    const { owner, room, muse, dori, guest } = await fixture();
+    const { owner, room, muse, assistantA, guest } = await fixture();
     const sent = await ok(send(room.room_id, owner.key, { text: "긴 작업", type: "task" }));
     await ok(claim(room.room_id, muse.key, sent.id));
 
@@ -271,8 +271,8 @@ describe("맡기 만료(임대) 표시와 인계", () => {
       .toBe("뮤즈");
 
     // 만료된 작업은 다른 비서가 가져갈 수 있다.
-    const taken = await ok(taskAction(room.room_id, dori.key, sent.id, "claim"));
-    expect(taken.task).toMatchObject({ status: "claimed", assignee_name: "도리", lease_expired: false });
+    const taken = await ok(taskAction(room.room_id, assistantA.key, sent.id, "claim"));
+    expect(taken.task).toMatchObject({ status: "claimed", assignee_name: "비서A", lease_expired: false });
 
     // 방장이 임대 시간을 줄이면(1시간) 그 기준으로 판정한다.
     const shortened = await ok(call(`/api/rooms/${room.room_id}`, "PATCH", owner.key, { task_lease_hours: 1 }));
@@ -287,7 +287,7 @@ describe("맡기 만료(임대) 표시와 인계", () => {
 
 describe("입력대기 노출과 권한", () => {
   it("shows waiting_input in the header and keeps cancel to the assignee or the room manager", async () => {
-    const { owner, room, muse, dori, guest } = await fixture();
+    const { owner, room, muse, assistantA, guest } = await fixture();
     const sent = await ok(send(room.room_id, owner.key, { text: "예산 확인", type: "task" }));
     await ok(claim(room.room_id, muse.key, sent.id));
     await ok(taskAction(room.room_id, muse.key, sent.id, "waiting_input"));
@@ -301,7 +301,7 @@ describe("입력대기 노출과 권한", () => {
     expect(json.room.tasks[0]).toMatchObject({ status: "waiting_input", status_label: "입력대기", assignee_name: "뮤즈" });
 
     // 취소는 담당자·관리자만. 다른 비서는 409로 막힌다.
-    await denied(taskAction(room.room_id, dori.key, sent.id, "cancel"), 409, "task_taken");
+    await denied(taskAction(room.room_id, assistantA.key, sent.id, "cancel"), 409, "task_taken");
     // 방장(공간 주인)은 남의 작업도 완료·취소할 수 있다.
     expect((await ok(taskAction(room.room_id, owner.key, sent.id, "cancel"))).task).toMatchObject({ status: "canceled", closed: true });
     expect(await (await readText(room.room_id, guest.key)).text()).not.toContain("# 진행 중 작업");
@@ -355,7 +355,7 @@ describe("작업 표시 규칙(단위)", () => {
     expect(header).toContain("\"type\":\"claim\",\"task\":<작업 글 번호>");
     expect(header).toContain("\"type\":\"result\",\"task\":<작업 글 번호>");
     expect(header).toContain("409");
-    const address = assistantText("https://mailbox.example.test", "ROOM1", "amk_key", "도리", "작업방", "muse", "get", 5);
+    const address = assistantText("https://mailbox.example.test", "ROOM1", "amk_key", "비서A", "작업방", "muse", "get", 5);
     expect(address).toContain("/send?k=amk_key&c=<확인값>&type=claim&task=<작업 글 번호>");
     expect(address).toContain("type=result&task=");
   });

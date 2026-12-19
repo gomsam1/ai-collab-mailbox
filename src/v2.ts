@@ -137,11 +137,14 @@ export function apiError(e: unknown) {
         : code && Object.hasOwn(status, code)
           ? code
           : "invalid";
+  // v2.20.0: 429 응답은 Retry-After 헤더와 JSON retry_after(초)를 항상 함께 준다(값이 없으면 기본 60초).
+  const statusCode = reason ? status[error] : 500;
+  const wait = statusCode === 429 ? Math.max(1, Math.trunc(Number(reason?.retryAfter) || 0) || 60) : reason?.retryAfter;
   const response = json(
-    reason?.retryAfter ? { error, retry_after: reason.retryAfter } : { error },
-    reason ? status[error] : 500,
+    wait ? { error, retry_after: wait } : { error },
+    statusCode,
   );
-  if (reason?.retryAfter) response.headers.set("retry-after", String(reason.retryAfter));
+  if (wait) response.headers.set("retry-after", String(wait));
   return response;
 }
 
@@ -321,6 +324,8 @@ async function messages(request: Request, env: Env, url: URL, room: string, body
     const result = await taskCommand(env, who, taskAction, body.task);
     return json({ ok: true, ...result });
   }
+  // v2.20.0: `dry_run: true`면 실제 발송·알림·API 호출 없이 깔운 대상만 돌려준다(발송 전 수신자 미리보기).
+  const dryRun = body.dry_run === true || body.dry_run === "true" || body.dry_run === 1 || body.dry_run === "1";
   const sent = await sendMessage(
     env,
     who,
@@ -332,7 +337,9 @@ async function messages(request: Request, env: Env, url: URL, room: string, body
     undefined,
     body.notice,
     { type: body.type, to: body.to, priority: body.priority, deadline: body.deadline, expires: body.expires, task: body.task },
+    dryRun,
   );
+  if (sent.dry_run) return json({ ok: true, ...sent.preview });
   afterSend(env, ctx, sent, env.PUBLIC_BASE_URL || url.origin);
   return json({ ok: true, id: sent.id, type: sent.type, handoff_stopped: sent.handoffStopped,
     ...(sent.priorityDowngraded ? { priority_downgraded: true } : {}) });

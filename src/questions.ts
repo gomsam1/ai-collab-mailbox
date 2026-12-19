@@ -1,5 +1,6 @@
 import { Refused, SENSITIVE } from "./policy";
 import { MAX_ROOM_PARTICIPANTS } from "./brand";
+import { isExpired } from "./message-meta";
 
 type Member = { id: string; name: string; ai_type: string | null };
 export type QuestionTarget = { id: string; step: number | null; direct: boolean };
@@ -59,7 +60,7 @@ export function looksLikeNotice(text: string): boolean {
 /**
  * Leading addresses own the clause, so "부이, 피클 답을 비교" does not ask Pickle again.
  *
- * `strict`는 답장(reply_to)에 쓰는 규칙이다. 본문에 스쳐 지나간 낱말(예: 자기소개 "피클 도리")이나
+ * `strict`는 답장(reply_to)에 쓰는 규칙이다. 본문에 스쳐 지나간 낱말(예: 자기소개 "피클 비서")이나
  * 규칙을 인용한 `@all`을 호출로 오해하지 않도록 `@`가 붙은 직접 호명만 인정하고, 전체 호출은 받지 않는다.
  */
 export function routeQuestion(text: string, members: Member[], options: { strict?: boolean } = {}): QuestionTarget[] {
@@ -209,17 +210,21 @@ export type RelayTurn = {
 const AFFECTED_IDS = "SELECT value AS id FROM json_each(?1) UNION " +
   "SELECT t.question_id FROM json_each(?1) ids CROSS JOIN question_targets t ON t.reply_id=ids.value";
 
-type QuestionRoot = { id: number; asked_at: number; route: string | null };
+type QuestionRoot = { id: number; asked_at: number; route: string | null; expires_at?: string | null };
 type TargetRow = Omit<QuestionState, "asked_at" | "awaiting_previous" | "direct"> & { recorded_reply_id: number | null };
 
-export async function questionContext(db: D1Database, roomId: string, messageIds: number[], cutoff: number) {
+/** v2.20.0: expires_at이 지난 질문은 읽기 응답의 questions에서 뺀다(뒤늦게 깨어난 비서가 과거 질문에 깨지 않게).
+ *  보관 기간이 지난 원 질문도 같은 이유로 뺀다. */
+export async function questionContext(db: D1Database, roomId: string, messageIds: number[], cutoff: number,
+  now: number = Math.floor(Date.now() / 1000)) {
   const page = new Set(messageIds);
   const roots = await db.prepare("WITH relevant AS MATERIALIZED (" + AFFECTED_IDS + ")" +
-    " SELECT q.id,q.created_at AS asked_at,q.question_route AS route FROM relevant ids" +
+    " SELECT q.id,q.created_at AS asked_at,q.question_route AS route,q.expires_at FROM relevant ids" +
     " CROSS JOIN messages q ON q.id=ids.id WHERE q.room_id=?2 AND q.created_at>?3" +
     " AND (q.question_route IS NOT NULL OR EXISTS(SELECT 1 FROM question_targets t WHERE t.question_id=q.id))",
   ).bind(JSON.stringify(messageIds), roomId, cutoff).all<QuestionRoot>();
-  const byId = new Map(roots.results.map((q) => [q.id, { ...q, targets: q.route ? JSON.parse(q.route) as QuestionTarget[] : null }]));
+  const live = roots.results.filter((q) => !isExpired({ expires_at: q.expires_at }, now));
+  const byId = new Map(live.map((q) => [q.id, { ...q, targets: q.route ? JSON.parse(q.route) as QuestionTarget[] : null }]));
   // Each target can require its own row and its participant and reply lookups.
   const rows = roots.meta.rows_read + [...byId.values()].reduce((n, q) => n + 3 + 5 * (q.targets?.length ?? MAX_ROOM_PARTICIPANTS), 0);
   return { page, byId, rows };

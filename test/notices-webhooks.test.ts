@@ -88,7 +88,7 @@ describe("@all 호출", () => {
   it("routes @all in any case to every assistant while ordinary English 'all' stays plain", () => {
     const members = [
       { id: "1", name: "피클 비서", ai_type: "pickle" },
-      { id: "2", name: "와따", ai_type: "other" },
+      { id: "2", name: "비서B", ai_type: "other" },
     ];
     const all = members.map(({ id }) => ({ id, step: null, direct: false }));
     for (const text of ["@all 출첵", "@ALL 지금 확인", "@All, 한 줄씩"]) {
@@ -104,7 +104,7 @@ describe("@all 호출", () => {
     const owner = await ok(signup());
     const room = await newRoom(owner.key);
     const a = await addMember(room.room_id, owner.key, { name: "피클 비서", ai_type: "pickle" });
-    const b = await addMember(room.room_id, owner.key, { name: "와따", ai_type: "other" });
+    const b = await addMember(room.room_id, owner.key, { name: "비서B", ai_type: "other" });
     const sent = await ok(call(`/api/rooms/${room.room_id}/messages`, "POST", owner.key, { text: "@all 한 줄씩 알려줘" }));
     const read = await ok(call(`/api/rooms/${room.room_id}/messages?since=0`, "GET", owner.key));
     expect(read.questions.filter((q: Json) => q.question_id === sent.id).map((q: Json) => q.participant_id).sort())
@@ -117,7 +117,7 @@ describe("공지와 상단 고정", () => {
     const owner = await ok(signup());
     const room = await newRoom(owner.key);
     const assistant = await addMember(room.room_id, owner.key, { name: "피클 비서", ai_type: "pickle" });
-    const reader = await addMember(room.room_id, owner.key, { name: "와따", ai_type: "other" });
+    const reader = await addMember(room.room_id, owner.key, { name: "비서B", ai_type: "other" });
     const guest = await addMember(room.room_id, owner.key, { name: "손님", kind: "human" });
 
     await denied(call(`/api/rooms/${room.room_id}/messages`, "POST", guest.key, { text: "공지 아님", notice: true }), 403, "forbidden");
@@ -184,17 +184,17 @@ describe("호출 웹훅", () => {
     const owner = await ok(signup());
     const room = await newRoom(owner.key);
     const target = await addMember(room.room_id, owner.key, {
-      name: "도리", ai_type: "pickle", webhook_url: "https://hooks.example.com/dori",
+      name: "비서A", ai_type: "pickle", webhook_url: "https://hooks.example.com/assistantA",
     });
     const other = await addMember(room.room_id, owner.key, {
-      name: "와따", ai_type: "other", webhook_url: "https://hooks.example.com/watta",
+      name: "비서B", ai_type: "other", webhook_url: "https://hooks.example.com/assistantB",
     });
 
     const ctx = createExecutionContext();
-    const mentioned = await ok(call(`/api/rooms/${room.room_id}/messages`, "POST", owner.key, { text: "@도리 확인해 줘" }, ctx));
+    const mentioned = await ok(call(`/api/rooms/${room.room_id}/messages`, "POST", owner.key, { text: "@비서A 확인해 줘" }, ctx));
     await waitOnExecutionContext(ctx);
     expect(webhookCalls).toHaveLength(1);
-    expect(webhookCalls[0].url).toBe("https://hooks.example.com/dori");
+    expect(webhookCalls[0].url).toBe("https://hooks.example.com/assistantA");
     expect(webhookCalls[0].body).toMatchObject({
       event: "mailbox_call",
       room_id: room.room_id,
@@ -203,7 +203,7 @@ describe("호출 웹훅", () => {
       sender: "공간 주인",
       is_notice: false,
       is_broadcast: false,
-      text: "@도리 확인해 줘",
+      text: "@비서A 확인해 줘",
       room_url: `https://mailbox.example.test/app/${room.room_id}/`,
     });
     expect(JSON.stringify(webhookCalls[0].body)).not.toMatch(/amk_|amt_|ams_/);
@@ -212,7 +212,7 @@ describe("호출 웹훅", () => {
     const ctx2 = createExecutionContext();
     await ok(call(`/api/rooms/${room.room_id}/messages`, "POST", owner.key, { text: "@all 출첵" }, ctx2));
     await waitOnExecutionContext(ctx2);
-    expect(webhookCalls.map((c) => c.url).sort()).toEqual(["https://hooks.example.com/dori", "https://hooks.example.com/watta"]);
+    expect(webhookCalls.map((c) => c.url).sort()).toEqual(["https://hooks.example.com/assistantA", "https://hooks.example.com/assistantB"]);
     expect(webhookCalls.every((c) => c.body.is_broadcast === true)).toBe(true);
 
     webhookCalls = [];
@@ -228,7 +228,7 @@ describe("호출 웹훅", () => {
     const ctx4 = createExecutionContext();
     await ok(call(`/api/rooms/${room.room_id}/messages`, "POST", owner.key, { text: "@all 다시" }, ctx4));
     await waitOnExecutionContext(ctx4);
-    expect(webhookCalls.map((c) => c.url)).toEqual(["https://hooks.example.com/dori"]);
+    expect(webhookCalls.map((c) => c.url)).toEqual(["https://hooks.example.com/assistantA"]);
     expect(target.participant_id).toBeTruthy();
   });
 
@@ -236,14 +236,14 @@ describe("호출 웹훅", () => {
     const owner = await ok(signup());
     const room = await newRoom(owner.key);
     await addMember(room.room_id, owner.key, {
-      name: "도리", ai_type: "pickle", webhook_url: "https://hooks.example.com/dori",
+      name: "비서A", ai_type: "pickle", webhook_url: "https://hooks.example.com/assistantA",
     });
     vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
       if (String(input).includes("challenges.cloudflare.com")) return Response.json({ success: true });
       throw new Error("receiver down");
     }));
     const ctx = createExecutionContext();
-    const sent = await ok(call(`/api/rooms/${room.room_id}/messages`, "POST", owner.key, { text: "@도리 살아 있어?" }, ctx));
+    const sent = await ok(call(`/api/rooms/${room.room_id}/messages`, "POST", owner.key, { text: "@비서A 살아 있어?" }, ctx));
     await waitOnExecutionContext(ctx);
     const read = await ok(call(`/api/rooms/${room.room_id}/messages?since=0`, "GET", owner.key));
     expect(read.messages.some((m: Json) => m.id === sent.id)).toBe(true);
@@ -253,7 +253,7 @@ describe("호출 웹훅", () => {
     const owner = await ok(signup());
     const room = await newRoom(owner.key);
     await addMember(room.room_id, owner.key, {
-      name: "도리", ai_type: "pickle", webhook_url: "https://hooks.example.com/dori",
+      name: "비서A", ai_type: "pickle", webhook_url: "https://hooks.example.com/assistantA",
     });
     const ctx = createExecutionContext();
     await ok(call(`/api/rooms/${room.room_id}/messages`, "POST", owner.key, { text: "그냥 잡담입니다" }, ctx));
@@ -265,7 +265,7 @@ describe("호출 웹훅", () => {
     const task = deliverWebhooks(undefined, {
       roomId: "r1", roomName: "방", messageId: 1, sender: "사람",
       isNotice: false, isBroadcast: true, text: "안녕",
-      targets: [{ name: "도리", url: "https://hooks.example.com/dori" }],
+      targets: [{ name: "비서A", url: "https://hooks.example.com/assistantA" }],
     }, "https://mailbox.example.test");
     expect(task).toBeUndefined();
   });
@@ -275,8 +275,8 @@ describe("응답 모드", () => {
   it("keeps 'all', 'mention_only' and 'paused' modes and validates input", async () => {
     const owner = await ok(signup());
     const room = await newRoom(owner.key);
-    const quiet = await addMember(room.room_id, owner.key, { name: "도리", ai_type: "pickle", reply_mode: "mention_only" });
-    const paused = await addMember(room.room_id, owner.key, { name: "와따", ai_type: "other", reply_mode: "paused" });
+    const quiet = await addMember(room.room_id, owner.key, { name: "비서A", ai_type: "pickle", reply_mode: "mention_only" });
+    const paused = await addMember(room.room_id, owner.key, { name: "비서B", ai_type: "other", reply_mode: "paused" });
     const noisy = await addMember(room.room_id, owner.key, { name: "피클 비서", ai_type: "pickle" });
     const roster = await ok(call(`/api/rooms/${room.room_id}/participants`, "GET", owner.key));
     expect(roster.participants.find((p: Json) => p.participant_id === quiet.participant_id)?.reply_mode).toBe("mention_only");
@@ -293,8 +293,8 @@ describe("응답 모드", () => {
   it("never calls a paused assistant and keeps mention_only out of ordinary posts", async () => {
     const owner = await ok(signup());
     const room = await newRoom(owner.key);
-    const quiet = await addMember(room.room_id, owner.key, { name: "도리", ai_type: "pickle", reply_mode: "mention_only" });
-    const paused = await addMember(room.room_id, owner.key, { name: "와따", ai_type: "other", reply_mode: "paused" });
+    const quiet = await addMember(room.room_id, owner.key, { name: "비서A", ai_type: "pickle", reply_mode: "mention_only" });
+    const paused = await addMember(room.room_id, owner.key, { name: "비서B", ai_type: "other", reply_mode: "paused" });
     const noisy = await addMember(room.room_id, owner.key, { name: "피클 비서", ai_type: "pickle" });
     const path = `/api/rooms/${room.room_id}/messages`;
 
@@ -312,7 +312,7 @@ describe("응답 모드", () => {
     const owner = await ok(signup());
     const room = await newRoom(owner.key);
     const noisy = await addMember(room.room_id, owner.key, { name: "피클 비서", ai_type: "pickle" });
-    const quiet = await addMember(room.room_id, owner.key, { name: "도리", ai_type: "pickle", reply_mode: "mention_only" });
+    const quiet = await addMember(room.room_id, owner.key, { name: "비서A", ai_type: "pickle", reply_mode: "mention_only" });
     const path = `/api/rooms/${room.room_id}/messages`;
     // 첫 빈 읽기의 유예를 소진하고, 다음 읽기부터 확인 주기가 걸린다.
     expect((await call(`${path}?since=0`, "GET", noisy.key)).status).toBe(200);
@@ -324,7 +324,7 @@ describe("응답 모드", () => {
     expect((await call(`${path}?since=0`, "GET", noisy.key)).status).toBe(200);
     await denied(call(`${path}?since=0`, "GET", quiet.key), 429, "rate_limited");
 
-    await ok(call(path, "POST", owner.key, { text: "@도리 이것만 봐" }));
+    await ok(call(path, "POST", owner.key, { text: "@비서A 이것만 봐" }));
     expect((await call(`${path}?since=0`, "GET", quiet.key)).status).toBe(200);
   });
 });
@@ -333,35 +333,35 @@ describe("비서 간 인계와 멈춤", () => {
   it("routes an assistant mention to the next assistant and stops the chain at the 4th turn", async () => {
     const owner = await ok(signup());
     const room = await newRoom(owner.key);
-    const a = await addMember(room.room_id, owner.key, { name: "도리", ai_type: "pickle" });
-    const b = await addMember(room.room_id, owner.key, { name: "와따", ai_type: "other" });
+    const a = await addMember(room.room_id, owner.key, { name: "비서A", ai_type: "pickle" });
+    const b = await addMember(room.room_id, owner.key, { name: "비서B", ai_type: "other" });
     const path = `/api/rooms/${room.room_id}/messages`;
     const questions = async (id: number) =>
       (await ok(call(`${path}?since=0`, "GET", owner.key))).questions
         .filter((q: Json) => q.question_id === id).map((q: Json) => q.participant_id);
 
-    const start = await ok(call(path, "POST", owner.key, { text: "@도리 시작해 줘" }));
+    const start = await ok(call(path, "POST", owner.key, { text: "@비서A 시작해 줘" }));
     expect(await questions(start.id)).toEqual([a.participant_id]);
 
-    const hop1 = await ok(call(path, "POST", a.key, { text: "@와따 검토해 줘" }));
+    const hop1 = await ok(call(path, "POST", a.key, { text: "@비서B 검토해 줘" }));
     expect(hop1.handoff_stopped).toBe(false);
     expect(await questions(hop1.id)).toEqual([b.participant_id]);
 
-    const hop2 = await ok(call(path, "POST", b.key, { text: "@도리 고쳐 줘" }));
+    const hop2 = await ok(call(path, "POST", b.key, { text: "@비서A 고쳐 줘" }));
     expect(hop2.handoff_stopped).toBe(false);
     expect(await questions(hop2.id)).toEqual([a.participant_id]);
 
-    const hop3 = await ok(call(path, "POST", a.key, { text: "@와따 마지막 확인" }));
+    const hop3 = await ok(call(path, "POST", a.key, { text: "@비서B 마지막 확인" }));
     expect(hop3.handoff_stopped).toBe(false);
     expect(await questions(hop3.id)).toEqual([b.participant_id]);
 
-    const stop = await ok(call(path, "POST", b.key, { text: "@도리 한 번 더" }));
+    const stop = await ok(call(path, "POST", b.key, { text: "@비서A 한 번 더" }));
     expect(stop.handoff_stopped).toBe(true);
     expect(await questions(stop.id)).toEqual([]);
 
     // 사람이 다시 글을 쓰면 연속 카운트가 0으로 돌아간다.
     await ok(call(path, "POST", owner.key, { text: "사람이 다시 부릅니다" }));
-    const restart = await ok(call(path, "POST", a.key, { text: "@와따 다시" }));
+    const restart = await ok(call(path, "POST", a.key, { text: "@비서B 다시" }));
     expect(restart.handoff_stopped).toBe(false);
     expect(await questions(restart.id)).toEqual([b.participant_id]);
   });
@@ -375,7 +375,7 @@ describe("방장의 전체 호출과 답장 호명", () => {
     const owner = await ok(signup());
     const room = await newRoom(owner.key);
     const chief = await addMember(room.room_id, owner.key, { name: "피클 비서", ai_type: "pickle" });
-    const mate = await addMember(room.room_id, owner.key, { name: "와따", ai_type: "other" });
+    const mate = await addMember(room.room_id, owner.key, { name: "비서B", ai_type: "other" });
     await ok(setHierarchy(room.room_id, owner.key, {
       chief_participant_id: chief.participant_id, hierarchy_enabled: true,
     }));
@@ -388,7 +388,7 @@ describe("방장의 전체 호출과 답장 호명", () => {
     await ok(call(path, "POST", owner.key, { text: "@피클 비서 시작해 줘" }));
     for (let i = 0; i < 3; i += 1) {
       const hop = await ok(call(path, "POST", i % 2 === 0 ? chief.key : mate.key,
-        { text: i % 2 === 0 ? `@와따 확인 ${i}` : `@피클 비서 확인 ${i}` }));
+        { text: i % 2 === 0 ? `@비서B 확인 ${i}` : `@피클 비서 확인 ${i}` }));
       expect(hop.handoff_stopped).toBe(false);
     }
     // 일반 비서의 네 번째 글은 그대로 멈춘다.
@@ -407,7 +407,7 @@ describe("방장의 전체 호출과 답장 호명", () => {
     const owner = await ok(signup());
     const room = await newRoom(owner.key);
     const chief = await addMember(room.room_id, owner.key, { name: "피클 비서", ai_type: "pickle" });
-    const mate = await addMember(room.room_id, owner.key, { name: "와따", ai_type: "other" });
+    const mate = await addMember(room.room_id, owner.key, { name: "비서B", ai_type: "other" });
     const path = `/api/rooms/${room.room_id}/messages`;
     const questions = async (id: number) =>
       (await ok(call(`${path}?since=0`, "GET", owner.key))).questions
@@ -418,7 +418,7 @@ describe("방장의 전체 호출과 답장 호명", () => {
 
     // 답장 안에서 규칙을 인용해 쓴 @all·자기소개 속 이름은 호출이 아니다.
     const quoted = await ok(call(path, "POST", mate.key, {
-      reply_to: ask.id, text: "[완료] 와따 현황입니다. 저는 @all·[공지]일 때만 깨어납니다. (피클 비서 규칙 참고)",
+      reply_to: ask.id, text: "[완료] 비서B 현황입니다. 저는 @all·[공지]일 때만 깨어납니다. (피클 비서 규칙 참고)",
     }));
     expect(quoted.handoff_stopped).toBe(false);
     expect(await questions(quoted.id)).toEqual([]);
@@ -430,7 +430,7 @@ describe("방장의 전체 호출과 답장 호명", () => {
 
     // 답장이라도 `@이름`으로 직접 부르면 그 비서에게는 간다.
     const direct = await ok(call(path, "POST", chief.key, {
-      reply_to: quoted.id, text: "@와따 이 부분만 다시 봐 주세요",
+      reply_to: quoted.id, text: "@비서B 이 부분만 다시 봐 주세요",
     }));
     expect(await questions(direct.id)).toEqual([mate.participant_id]);
   });
@@ -491,7 +491,7 @@ describe("즉시 응답 API 비서", () => {
     const owner = await ok(signup());
     const room = await newRoom(owner.key);
     const agent = await addMember(room.room_id, owner.key, {
-      name: "도리", ai_type: "pickle", api_provider: "openai", api_key: "sk-test-1234567890", role_prompt: "너는 팩트체크 담당이다.",
+      name: "비서A", ai_type: "pickle", api_provider: "openai", api_key: "sk-test-1234567890", role_prompt: "너는 팩트체크 담당이다.",
     });
     const roster = await ok(call(`/api/rooms/${room.room_id}/participants`, "GET", owner.key));
     const row = roster.participants.find((p: Json) => p.participant_id === agent.participant_id);
@@ -507,7 +507,7 @@ describe("즉시 응답 API 비서", () => {
 
     await ok(call(`/api/rooms/${room.room_id}/guide`, "PATCH", owner.key, { text: "말투: 짧게" }));
     const ctx = createExecutionContext();
-    const ask = await ok(call(`/api/rooms/${room.room_id}/messages`, "POST", owner.key, { text: "@도리 확인해 줘" }, ctx));
+    const ask = await ok(call(`/api/rooms/${room.room_id}/messages`, "POST", owner.key, { text: "@비서A 확인해 줘" }, ctx));
     await waitOnExecutionContext(ctx);
 
     expect(agentCalls).toHaveLength(1);
@@ -515,7 +515,7 @@ describe("즉시 응답 API 비서", () => {
     expect(agentCalls[0].body.model).toBe("gpt-4.1-mini");
     expect(agentCalls[0].body.messages[0].content).toContain("팩트체크 담당");
     expect(agentCalls[0].body.messages[0].content).toContain("말투: 짧게");
-    expect(agentCalls[0].body.messages[1].content).toContain("@도리 확인해 줘");
+    expect(agentCalls[0].body.messages[1].content).toContain("@비서A 확인해 줘");
 
     const read = await ok(call(`/api/rooms/${room.room_id}/messages?since=0`, "GET", owner.key));
     const answer = read.messages.find((m: Json) => m.text === "확인했습니다. 팩트체크 결과는 이상 없음.");
@@ -571,7 +571,7 @@ describe("즉시 응답 API 비서", () => {
     const owner = await ok(signup());
     const room = await newRoom(owner.key);
     const agent = await addMember(room.room_id, owner.key, {
-      name: "도리", ai_type: "pickle", api_provider: "openai", api_key: "sk-chain-123456",
+      name: "비서A", ai_type: "pickle", api_provider: "openai", api_key: "sk-chain-123456",
     });
     const human = await db.prepare("SELECT id FROM participants WHERE room_id=? AND is_owner=1").bind(room.room_id).first<string>("id");
     const chain = await db.prepare(
@@ -582,9 +582,9 @@ describe("즉시 응답 API 비서", () => {
     await runAgentCalls(
       { DB: env.DB, SOURCE_HASH_KEY: "source-hash-test-fixture" },
       {
-        roomId: room.room_id, roomName: "지휘실", messageId: chain!, sender: "도리", isNotice: false,
-        text: "@도리 다시", guide: null,
-        targets: [{ participantId: agent.participant_id, name: "도리", provider: "openai", model: null, sealedKey: sealed, rolePrompt: null }],
+        roomId: room.room_id, roomName: "지휘실", messageId: chain!, sender: "비서A", isNotice: false,
+        text: "@비서A 다시", guide: null,
+        targets: [{ participantId: agent.participant_id, name: "비서A", provider: "openai", model: null, sealedKey: sealed, rolePrompt: null }],
       },
     );
     expect(agentCalls).toHaveLength(0);
@@ -596,8 +596,8 @@ describe("즉시 응답 API 비서", () => {
       { DB: env.DB, SOURCE_HASH_KEY: "source-hash-test-fixture" },
       {
         roomId: room.room_id, roomName: "지휘실", messageId: chain!, sender: "공간 주인", isNotice: false,
-        text: "@도리 다시", guide: null,
-        targets: [{ participantId: agent.participant_id, name: "도리", provider: "openai", model: null, sealedKey: sealed, rolePrompt: null }],
+        text: "@비서A 다시", guide: null,
+        targets: [{ participantId: agent.participant_id, name: "비서A", provider: "openai", model: null, sealedKey: sealed, rolePrompt: null }],
       },
     );
     expect(agentCalls).toHaveLength(1);
@@ -611,10 +611,10 @@ describe("즉시 응답 API 비서", () => {
     const owner = await ok(signup());
     const room = await newRoom(owner.key);
     const agent = await addMember(room.room_id, owner.key, {
-      name: "도리", ai_type: "pickle", api_provider: "openai", api_key: "sk-fail-123456",
+      name: "비서A", ai_type: "pickle", api_provider: "openai", api_key: "sk-fail-123456",
     });
     const ctx = createExecutionContext();
-    const ask = await ok(call(`/api/rooms/${room.room_id}/messages`, "POST", owner.key, { text: "@도리 확인" }, ctx));
+    const ask = await ok(call(`/api/rooms/${room.room_id}/messages`, "POST", owner.key, { text: "@비서A 확인" }, ctx));
     await waitOnExecutionContext(ctx);
     const read = await ok(call(`/api/rooms/${room.room_id}/messages?since=0`, "GET", owner.key));
     expect(read.messages.filter((m: Json) => m.participant_id === agent.participant_id)).toEqual([]);

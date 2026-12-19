@@ -74,7 +74,7 @@ describe("글 유형·수신자·우선순위·기한·만료", () => {
     const owner = await ok(signup());
     const room = await newRoom(owner.key);
     const muse = await addMember(room.room_id, owner.key, { name: "뮤즈" });
-    const dori = await addMember(room.room_id, owner.key, { name: "도리" });
+    const assistantA = await addMember(room.room_id, owner.key, { name: "비서A" });
     const sent = await ok(send(room.room_id, owner.key, {
       text: "자료 정리해서 올려 줘",
       type: "task",
@@ -88,7 +88,7 @@ describe("글 유형·수신자·우선순위·기한·만료", () => {
     expect(line(text, sent.id)).toContain("[task→뮤즈·urgent·기한 12-13 18:00·만료 12-20]");
     expect(text).toContain(`# 나를 부른 질문: #${sent.id}`);
 
-    const json = JSON.parse(await (await readJson(room.room_id, dori.key, "?since=0")).text()) as Json;
+    const json = JSON.parse(await (await readJson(room.room_id, assistantA.key, "?since=0")).text()) as Json;
     const message = json.messages.find((m: Json) => m.id === sent.id);
     expect(message).toMatchObject({
       type: "task", to: "뮤즈", priority: "urgent", deadline: "2026-12-13T18:00:00", expires_at: "2026-12-20",
@@ -100,7 +100,7 @@ describe("글 유형·수신자·우선순위·기한·만료", () => {
   it("leaves a message with no new fields in exactly the old header format", async () => {
     const owner = await ok(signup());
     const room = await newRoom(owner.key);
-    const reader = await addMember(room.room_id, owner.key, { name: "도리" });
+    const reader = await addMember(room.room_id, owner.key, { name: "비서A" });
     const guest = await addMember(room.room_id, owner.key, { name: "손님", kind: "human" });
     const sent = await ok(send(room.room_id, owner.key, { text: "평소대로" }));
     const text = await (await readText(room.room_id, reader.key)).text();
@@ -114,7 +114,7 @@ describe("글 유형·수신자·우선순위·기한·만료", () => {
   it("marks an expired post and derives the status word from the body", async () => {
     const owner = await ok(signup());
     const room = await newRoom(owner.key);
-    const reader = await addMember(room.room_id, owner.key, { name: "도리" });
+    const reader = await addMember(room.room_id, owner.key, { name: "비서A" });
     const guest = await addMember(room.room_id, owner.key, { name: "손님", kind: "human" });
     const sent = await ok(send(room.room_id, owner.key, {
       text: "[완료] 정리 끝났습니다", type: "result", expires: "2020-01-01T00:00",
@@ -160,16 +160,16 @@ describe("글 유형·수신자·우선순위·기한·만료", () => {
     const owner = await ok(signup());
     const room = await newRoom(owner.key);
     const muse = await addMember(room.room_id, owner.key, { name: "뮤즈" });
-    const dori = await addMember(room.room_id, owner.key, { name: "도리" });
+    const assistantA = await addMember(room.room_id, owner.key, { name: "비서A" });
     const direct = await ok(send(room.room_id, owner.key, { text: "자료 정리해 줘", to: "뮤즈" }));
 
     const museRead = await (await readText(room.room_id, muse.key)).text();
     expect(museRead).toContain(`# 나를 부른 질문: #${direct.id}`);
-    const doriRead = await (await readText(room.room_id, dori.key)).text();
-    expect(doriRead).not.toContain(`# 나를 부른 질문: #${direct.id}`);
+    const assistantARead = await (await readText(room.room_id, assistantA.key)).text();
+    expect(assistantARead).not.toContain(`# 나를 부른 질문: #${direct.id}`);
 
     const all = await ok(send(room.room_id, owner.key, { text: "둘 다 확인", to: "all" }));
-    for (const key of [muse.key, dori.key]) {
+    for (const key of [muse.key, assistantA.key]) {
       expect(await (await readText(room.room_id, key)).text()).toContain(`# 나를 부른 질문: #${all.id}`);
     }
   });
@@ -180,12 +180,12 @@ describe("for=me 필터", () => {
     const owner = await ok(signup());
     const room = await newRoom(owner.key);
     await addMember(room.room_id, owner.key, { name: "뮤즈" });
-    await addMember(room.room_id, owner.key, { name: "도리" });
+    await addMember(room.room_id, owner.key, { name: "비서A" });
     const guest = await addMember(room.room_id, owner.key, { name: "손님", kind: "human" });
 
     await ok(send(room.room_id, owner.key, { text: "전체 알림", to: "all" }));
     await ok(send(room.room_id, owner.key, { text: "뮤즈에게만", to: "뮤즈" }));
-    await ok(send(room.room_id, owner.key, { text: "@도리 확인해" }));
+    await ok(send(room.room_id, owner.key, { text: "@비서A 확인해" }));
     await ok(send(room.room_id, owner.key, { text: "오늘 15시 회의", notice: true }));
     await ok(send(room.room_id, owner.key, { text: "다들 안녕" }));
     await ok(send(room.room_id, guest.key, { text: "제가 쓴 글" }));
@@ -195,7 +195,7 @@ describe("for=me 필터", () => {
     expect(text).toContain("오늘 15시 회의");
     expect(text).toContain("제가 쓴 글");
     expect(text).not.toContain("뮤즈에게만");
-    expect(text).not.toContain("@도리 확인해");
+    expect(text).not.toContain("@비서A 확인해");
     expect(text).not.toContain("다들 안녕");
     expect(text).toContain("# 새 글: 3개 (전체 6개 중 나에게 온 글만)");
 
@@ -208,7 +208,7 @@ describe("for=me 필터", () => {
     const owner = await ok(signup());
     const room = await newRoom(owner.key);
     const muse = await addMember(room.room_id, owner.key, { name: "뮤즈" });
-    await addMember(room.room_id, owner.key, { name: "도리" });
+    await addMember(room.room_id, owner.key, { name: "비서A" });
     await ok(send(room.room_id, owner.key, { text: "@all 지금 출첵" }));
     await ok(send(room.room_id, owner.key, { text: "그냥 잡담" }));
     await ok(send(room.room_id, owner.key, { text: "뮤즈만 볼 일", to: "뮤즈" }));

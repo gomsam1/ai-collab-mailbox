@@ -110,7 +110,7 @@ describe("API 비서 답변의 완료 판정", () => {
     const r = await room(owner.key);
     const human = await member(r.room_id, owner.key, "주인", "human");
     const bot = await member(r.room_id, owner.key, "제미나이");
-    const other = await member(r.room_id, owner.key, "도리");
+    const other = await member(r.room_id, owner.key, "비서A");
     const ask = await post(r.room_id, human.key, { text: "제미나이, 자료 정리해 주세요" });
     const relayed = await post(r.room_id, other.key, { text: "제가 먼저 확인했습니다." });
     await attachApi(r.room_id, owner.key, bot.participant_id);
@@ -178,8 +178,8 @@ describe("API 비서 답변의 완료 판정", () => {
     const r = await room(owner.key);
     const human = await member(r.room_id, owner.key, "주인", "human");
     const bot = await member(r.room_id, owner.key, "제미나이");
-    const other = await member(r.room_id, owner.key, "도리");
-    const theirs = await post(r.room_id, human.key, { text: "도리, 이건 확인해 주세요" });
+    const other = await member(r.room_id, owner.key, "비서A");
+    const theirs = await post(r.room_id, human.key, { text: "비서A, 이건 확인해 주세요" });
     const neutral = await post(r.room_id, human.key, { text: "모두 수고하셨습니다." });
     await attachApi(r.room_id, owner.key, bot.participant_id);
 

@@ -228,9 +228,9 @@ describe("커스텀 OpenAI 호환 API 연결", () => {
     const calls = stubFetch("네.");
     const owner = await ok(signup());
     const room = await newRoom(owner.key);
-    await addMember(room.room_id, owner.key, { name: "도리", ai_type: "pickle", api_provider: "openai", api_key: "sk-plain-123456" });
+    await addMember(room.room_id, owner.key, { name: "비서A", ai_type: "pickle", api_provider: "openai", api_key: "sk-plain-123456" });
     const ctx = createExecutionContext();
-    await ok(call(`/api/rooms/${room.room_id}/messages`, "POST", owner.key, { text: "@도리 확인" }, ctx));
+    await ok(call(`/api/rooms/${room.room_id}/messages`, "POST", owner.key, { text: "@비서A 확인" }, ctx));
     await waitOnExecutionContext(ctx);
     expect(calls[0].url).toBe("https://api.openai.com/v1/chat/completions");
     expect(calls[0].headers.authorization).toBe("Bearer sk-plain-123456");

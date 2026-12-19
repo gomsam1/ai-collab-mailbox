@@ -74,7 +74,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-/** 방 하나 + 비서 셋(피클 비서=방장, 뮤즈, 도리)을 만들고 방장을 지정한다. */
+/** 방 하나 + 비서 셋(피클 비서=방장, 뮤즈, 비서A)을 만들고 방장을 지정한다. */
 async function roomWithChief() {
   const owner = await ok(call("/api/spaces", "POST", undefined, { invite, turnstile: testToken }));
   const room = await ok(call("/api/rooms", "POST", owner.key, { name: "우리 팀 방" }));
@@ -82,10 +82,10 @@ async function roomWithChief() {
     { kind: "assistant", delivery: "header", name: "피클 비서", ai_type: "pickle" }));
   const muse = await ok(call(`/api/rooms/${room.room_id}/participants`, "POST", owner.key,
     { kind: "assistant", delivery: "header", name: "뮤즈", ai_type: "muse" }));
-  const dori = await ok(call(`/api/rooms/${room.room_id}/participants`, "POST", owner.key,
-    { kind: "assistant", delivery: "header", name: "도리", ai_type: "pickle" }));
+  const assistantA = await ok(call(`/api/rooms/${room.room_id}/participants`, "POST", owner.key,
+    { kind: "assistant", delivery: "header", name: "비서A", ai_type: "pickle" }));
   await ok(call(`/api/rooms/${room.room_id}/hierarchy`, "PATCH", owner.key, { chief_participant_id: chief.participant_id }));
-  return { owner, room, chief, muse, dori };
+  return { owner, room, chief, muse, assistantA };
 }
 
 describe("규정 버전 값 검증", () => {
@@ -130,7 +130,7 @@ describe("방 규정 정본", () => {
     const chiefView = await ok(roomPolicy(room.room_id, chief.key));
     expect(chiefView).toMatchObject({ can_edit: true, policy: { version: "v1.2.0" } });
     expect(Array.isArray(chiefView.acks)).toBe(true);
-    expect(chiefView.acks.map((row: Json) => row.name)).toEqual(expect.arrayContaining(["피클 비서", "뮤즈", "도리"]));
+    expect(chiefView.acks.map((row: Json) => row.name)).toEqual(expect.arrayContaining(["피클 비서", "뮤즈", "비서A"]));
     const museView = await ok(roomPolicy(room.room_id, muse.key));
     expect(museView.can_edit).toBe(false);
     expect(museView.acks).toBeUndefined();

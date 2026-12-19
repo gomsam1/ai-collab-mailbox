@@ -1,7 +1,7 @@
 // AI 협업 우편함 v2 메인 앱 컨트롤러 (화면 1~9 라우팅 · 폴링 · 보안 수칙 통합)
 
-import { apiRequest, isAuthRefusal } from "./api.js?v=2.18.1";
-import { applyChatPreferences, notifyAssistantReply, openChatSettings, shouldSubmitMessage } from "./chat-settings.js?v=2.18.1";
+import { apiRequest, isAuthRefusal } from "./api.js?v=2.20.0";
+import { applyChatPreferences, notifyAssistantReply, openChatSettings, shouldSubmitMessage } from "./chat-settings.js?v=2.20.0";
 import {
   BRAND_NAME,
   HERO_TAGLINE,
@@ -16,7 +16,7 @@ import {
   errorMessage,
   kindMeta,
   validateMessageInput,
-} from "./constants.js?v=2.18.1";
+} from "./constants.js?v=2.20.0";
 import {
   buildAvatar,
   buildHeroIllustration,
@@ -34,7 +34,7 @@ import {
   isLongMessage,
   nowSeconds,
   refreshLiveCheckNodes,
-} from "./dom.js?v=2.18.1";
+} from "./dom.js?v=2.20.0";
 import {
   clearRoomKey,
   clearSpaceKey,
@@ -48,7 +48,7 @@ import {
   setRoomRemember,
   setSpaceKey,
   setSpaceRemember,
-} from "./keystore.js?v=2.18.1";
+} from "./keystore.js?v=2.20.0";
 import {
   createSheetManager,
   makeTwoStepButton,
@@ -60,12 +60,13 @@ import {
   openRoomCreateSheet,
   openRoomManageSheet,
   serverParticipantStatus,
-} from "./sheets.js?v=2.18.1&history=2&maintenance=1";
-import { PARTICIPANT_FILTERS, participantNotes, participantRole, participantRoleLabel, policyAckChip } from "./participant-avatar.js?v=2.18.1";
-import { initTheme } from "./theme.js?v=2.18.1";
-import { createImagePicker, createImageViewer, formatImageBytes, postImage } from "./images.js?v=2.18.1";
+} from "./sheets.js?v=2.20.0&history=2&maintenance=1";
+import { PARTICIPANT_FILTERS, participantNotes, participantRole, participantRoleLabel, policyAckChip } from "./participant-avatar.js?v=2.20.0";
+import { initTheme } from "./theme.js?v=2.20.0";
+import { createImagePicker, createImageViewer, formatImageBytes, postImage } from "./images.js?v=2.20.0";
 import { buildDashboardPage } from "./dashboard.js?v=3";
-import { MSG_FILTERS, filterMessages } from "./message-filter.js?v=2.18.1";
+import { MSG_FILTERS, filterMessages } from "./message-filter.js?v=2.20.0";
+import { assistantColor } from "./assistant-colors.js?v=2.20.0";
 
 initTheme();
 applyChatPreferences();
@@ -158,6 +159,11 @@ const state = {
   dashboardError: "",
   rightPanelCollapsed: false,
   guestNoticeCollapsed: false,
+  // v2.20.0 모바일 슬림 UI: 상단 카드 접기 · 검색 접기 · 전체화면(집중 읽기) 상태.
+  // 화면을 다시 그리지 않고 body 클래스만 바꿔 반영하므로 스크롤·입력이 유지된다.
+  mobileBannersOpen: false,
+  mobileSearchOpen: false,
+  mobileFocus: false,
 
   statusBanner: null, // { kind: 'warn'|'danger'|'accent', text: string }
   offline: typeof navigator !== "undefined" ? !navigator.onLine : false,
@@ -1213,6 +1219,10 @@ function resetRoomView(roomId) {
   state.tasksOpen = true;
   state.settingsOpen = false;
   state.dashboardOpen = false;
+  // 방을 바꾸면 모바일 접힘·검색·전체화면도 기본값으로 돌린다.
+  state.mobileBannersOpen = false;
+  state.mobileSearchOpen = false;
+  state.mobileFocus = false;
 }
 
 async function selectRoom(roomId, switchMobileToChat = true) {
@@ -1569,6 +1579,7 @@ function renderChatBanners() {
   if (!state.boardEditing) renderRoomBoard();
   if (!state.guideEditing) renderRoomGuide();
   renderRoomTasks();
+  renderMobileBannerToggle();
 }
 
 function currentRoomAuth() {
@@ -2433,6 +2444,8 @@ function visibleMessages(list) {
 function refreshFilteredTimeline() {
   const box = document.getElementById("messages-scroll-box");
   if (box) renderMessagesTimeline(box);
+  // 검색 바를 접어 두어도 걸린 필터가 있다는 것을 검색 버튼 점으로 알린다.
+  applyMobileUiState();
 }
 
 function resetMessageFilters() {
@@ -2451,6 +2464,163 @@ function resetMessageFilters() {
   refreshFilteredTimeline();
   input?.focus?.();
 }
+
+/* =========================================================================
+   v2.20.0 모바일 대화 화면 슬림 UI
+   - 상단 카드(규정·위계·공지·현황판·지침)는 1줄 토글 바로 접어 두고, 필요할 때만 펼친다.
+   - 검색·상태 필터는 헤더의 검색 버튼으로만 열고, 전체화면(집중 읽기)에서는 대화만 남긴다.
+   - 모바일 폭에서만 동작하며(styles.css 미디어 쿼리), PC 레이아웃은 그대로 둔다.
+   ========================================================================= */
+/** 접힘·검색·전체화면 상태를 body 클래스와 버튼 표시에 반영한다. */
+function applyMobileUiState() {
+  const body = document.body;
+  const inRoom = Boolean(document.querySelector(".chat-pane"));
+  if (!inRoom) {
+    state.mobileBannersOpen = false;
+    state.mobileSearchOpen = false;
+    state.mobileFocus = false;
+  }
+  body.classList.toggle("mb-banners-open", inRoom && state.mobileBannersOpen);
+  body.classList.toggle("mb-search-open", inRoom && state.mobileSearchOpen);
+  body.classList.toggle("mb-focus", inRoom && state.mobileFocus);
+
+  const toggle = document.getElementById("mobile-banner-toggle");
+  if (toggle) {
+    toggle.setAttribute("aria-expanded", String(state.mobileBannersOpen));
+    const caret = toggle.querySelector(".mb-toggle-caret");
+    if (caret) caret.textContent = state.mobileBannersOpen ? "▴" : "▾";
+    const summary = toggle.querySelector(".mb-toggle-label")?.textContent ?? "";
+    if (summary) {
+      toggle.setAttribute("aria-label", `${summary} — 방 안내 ${state.mobileBannersOpen ? "접기" : "펼치기"}`);
+    }
+  }
+  const searchBtn = document.getElementById("mobile-search-toggle");
+  if (searchBtn) {
+    searchBtn.setAttribute("aria-expanded", String(state.mobileSearchOpen));
+    // 검색 바를 접어 둔 채 검색어·상태 필터가 걸려 있으면 버튼에 점을 찍어 알린다.
+    searchBtn.classList.toggle("has-filter", isFilteringMessages());
+  }
+  const focusBtn = document.getElementById("mobile-focus-toggle");
+  if (focusBtn) focusBtn.setAttribute("aria-pressed", String(state.mobileFocus));
+}
+
+/** 모바일 헤더의 검색 토글: 닫혀 있으면 `.room-filter`(검색창+상태 칩)를 숨긴다. */
+function buildMobileSearchToggle() {
+  return el(
+    "button",
+    {
+      type: "button",
+      id: "mobile-search-toggle",
+      className: "icon-btn mobile-only",
+      "aria-label": "대화 검색",
+      title: "대화 검색",
+      "aria-expanded": String(state.mobileSearchOpen),
+      onClick: () => {
+        state.mobileSearchOpen = !state.mobileSearchOpen;
+        applyMobileUiState();
+        if (state.mobileSearchOpen) {
+          window.setTimeout(() => document.getElementById("room-search-input")?.focus(), 40);
+        }
+      },
+    },
+    icon("search"),
+  );
+}
+
+/** 모바일 헤더의 전체화면(집중 읽기) 토글. */
+function buildMobileFocusToggle() {
+  return el(
+    "button",
+    {
+      type: "button",
+      id: "mobile-focus-toggle",
+      className: "icon-btn mobile-only",
+      "aria-label": "전체화면(집중 읽기)",
+      title: "전체화면(집중 읽기)",
+      "aria-pressed": String(state.mobileFocus),
+      onClick: () => {
+        state.mobileFocus = !state.mobileFocus;
+        applyMobileUiState();
+      },
+    },
+    icon("expand"),
+  );
+}
+
+/** 전체화면에서 유일하게 남는 작고 반투명한 종료 버튼. */
+function buildMobileFocusExit() {
+  return el(
+    "button",
+    {
+      type: "button",
+      id: "mobile-focus-exit",
+      className: "mobile-focus-exit",
+      "aria-label": "전체화면 끝내기",
+      onClick: () => {
+        state.mobileFocus = false;
+        applyMobileUiState();
+      },
+    },
+    icon("compress", "icon-sm"),
+    el("span", { text: "전체화면 종료" }),
+  );
+}
+
+/** 접힌 상단 카드 자리에 놓이는 얇은 1줄 토글 바. */
+function buildMobileBannerToggle() {
+  return el(
+    "button",
+    {
+      type: "button",
+      id: "mobile-banner-toggle",
+      className: "mobile-banner-toggle",
+      hidden: true,
+      "aria-expanded": "false",
+      "aria-controls":
+        "policy-strip-slot hierarchy-strip-slot room-board-slot room-tasks-slot room-guide-slot pinned-notice-slot",
+      onClick: () => {
+        state.mobileBannersOpen = !state.mobileBannersOpen;
+        applyMobileUiState();
+      },
+    },
+    el("span", { className: "mb-toggle-label", text: "" }),
+    el("span", { className: "mb-toggle-caret", text: "▾", "aria-hidden": "true" }),
+  );
+}
+
+/** 접힌 바로 한 줄에 담을 항목 이름만 모은다(방에 아무 카드도 없으면 바를 감춘다). */
+function mobileBannerSummary() {
+  const isGuest = state.route === "guest";
+  const parts = [];
+  const version = state.roomPolicy?.version;
+  if (version) parts.push(`규정 ${version}`);
+  if (currentHierarchy()) parts.push("위계");
+  if (state.pinnedNotice) parts.push("공지");
+  if (state.roomBoard || (!isGuest && state.canEditBoard)) parts.push("현황판");
+  if (Array.isArray(state.roomTasks) && state.roomTasks.length) parts.push(`할 일 ${state.roomTasks.length}`);
+  // 방장 화면은 빈 지침도 '지침 쓰기' 자리로 남으므로 요약에 넣는다.
+  if (state.roomGuide?.text || !isGuest) parts.push("지침");
+  return parts.join(" · ");
+}
+
+function renderMobileBannerToggle() {
+  const toggle = document.getElementById("mobile-banner-toggle");
+  if (!toggle) return;
+  const summary = mobileBannerSummary();
+  if (!summary) state.mobileBannersOpen = false;
+  toggle.hidden = !summary;
+  const label = toggle.querySelector(".mb-toggle-label");
+  if (label) label.textContent = summary;
+  toggle.setAttribute("aria-label", `${summary} — 방 안내 ${state.mobileBannersOpen ? "접기" : "펼치기"}`);
+  applyMobileUiState();
+}
+
+// 전체화면은 Esc로도 빠져나온다(모바일에서는 종료 버튼).
+document.addEventListener("keydown", (event) => {
+  if (event.key !== "Escape" || !state.mobileFocus) return;
+  state.mobileFocus = false;
+  applyMobileUiState();
+});
 
 function buildRoomFilterBar() {
   const input = el("input", {
@@ -2636,6 +2806,9 @@ function renderMessagesTimeline(scrollBox, prepended = false, newMessages = []) 
 
     const matchedMember = members.find((p) => p.participant_id === (m.relayed_for || m.participant_id));
     const displaySender = matchedMember?.name ?? m.sender;
+    // v2.20.0: 비서별 고유 색 — 내(주인) 글이 아닌 비서 글에만 이름표 배지·말풍선 테두리 색을 입힌다.
+    // CSP(default-src 'self')가 style 속성 문자열을 막으므로 CSSOM(style.setProperty)으로만 넣는다.
+    const whoTint = !isMine && matchedMember?.kind === "assistant" ? assistantColor(displaySender) : null;
     const kMeta = kindMeta(
       matchedMember || {
         kind: m.sender_kind || "other",
@@ -2764,7 +2937,8 @@ function renderMessagesTimeline(scrollBox, prepended = false, newMessages = []) 
 
     const row = el(
       "article",
-      { className: `msg-row${isMine ? " is-mine" : ""}${grouped ? " is-grouped" : ""}${isNotice ? " is-notice" : ""}${state.actionMsgId === m.id ? " show-actions" : ""}` },
+      { className: `msg-row${isMine ? " is-mine" : ""}${grouped ? " is-grouped" : ""}${isNotice ? " is-notice" : ""}${whoTint ? " who-tinted" : ""}${state.actionMsgId === m.id ? " show-actions" : ""}`,
+        dataset: whoTint ? { who: displaySender } : null },
       grouped
         ? el("span", { className: "avatar-spacer", "aria-hidden": "true" })
         : buildAvatar(displaySender, kMeta.id, isMine ? "workspace-own-avatar" : "", profileWithAvatar(matchedMember)),
@@ -2779,6 +2953,11 @@ function renderMessagesTimeline(scrollBox, prepended = false, newMessages = []) 
       ),
     );
 
+    if (whoTint) {
+      row.style.setProperty("--who-color", whoTint.color);
+      row.style.setProperty("--who-soft", whoTint.soft);
+      row.style.setProperty("--who-border", whoTint.border);
+    }
     scrollBox.appendChild(row);
     if (newMessages.includes(m)) window.EunhoFX?.develop(bubble, 700);
   }
@@ -3605,6 +3784,21 @@ function buildComposer({ isGuest }) {
   );
 
   syncSendButton();
+
+  // v2.20.0: 모바일에서는 입력 전에 상단 보조 옵션 줄([일반/긴급])을 접어 1줄만 보여 준다.
+  // 입력창에 포커스가 있거나 내용이 있을 때만 펼치고, 비어 있는 채 포커스를 잃으면 다시 접는다.
+  function syncComposerExpanded() {
+    const active = document.activeElement;
+    const expanded = textarea.value.trim().length > 0 ||
+      active === textarea ||
+      (active instanceof Node && form.contains(active));
+    form.classList.toggle("is-expanded", expanded);
+  }
+  form.addEventListener("focusin", syncComposerExpanded);
+  form.addEventListener("focusout", () => window.setTimeout(syncComposerExpanded, 120));
+  textarea.addEventListener("input", syncComposerExpanded);
+  syncComposerExpanded();
+
   return form;
 }
 
@@ -4355,6 +4549,8 @@ function renderOwnerApp() {
             "aria-label": "방 목록으로",
             onClick: () => {
               state.mobilePane = "rooms";
+              state.mobileFocus = false;
+              state.mobileSearchOpen = false;
               renderApp();
             },
           },
@@ -4424,7 +4620,8 @@ function renderOwnerApp() {
               "button",
               {
                 type: "button",
-                className: "icon-btn mobile-only",
+                // 좁은 폰에서는 방 이름 자리를 지키려고 감춘다(방 목록 화면의 '대시보드' 버튼으로 연다).
+                className: "icon-btn mobile-only mobile-header-secondary",
                 "aria-label": "비서실 대시보드 열기",
                 title: "비서실 대시보드",
                 onClick: openDashboard,
@@ -4467,6 +4664,8 @@ function renderOwnerApp() {
               icon("users", "icon-sm"),
               el("span", { className: "btn-label", text: "참가자" }),
             ),
+            buildMobileSearchToggle(),
+            buildMobileFocusToggle(),
             el(
               "button",
               {
@@ -4484,6 +4683,7 @@ function renderOwnerApp() {
           )
         : null,
     ),
+    room ? buildMobileBannerToggle() : null,
     room ? buildChatTrustNotice() : null,
     el("div", { id: "policy-strip-slot", className: "policy-slot" }),
     el("div", { id: "hierarchy-strip-slot", className: "hierarchy-slot" }),
@@ -4495,6 +4695,7 @@ function renderOwnerApp() {
     room ? buildRoomFilterBar() : null,
     msgScrollBox,
     room ? buildComposer({ isGuest: false }) : null,
+    room ? buildMobileFocusExit() : null,
   );
   shell.appendChild(chatPane);
 
@@ -4710,6 +4911,8 @@ function renderGuestRoomApp() {
       el(
         "div",
         { className: "chat-header-right" },
+        buildMobileSearchToggle(),
+        buildMobileFocusToggle(),
         el("button", { type: "button", className: "icon-btn", "aria-label": "참가자 시트 열기",
           onClick: async (e) => {
             const trigger = e.currentTarget;
@@ -4726,13 +4929,14 @@ function renderGuestRoomApp() {
         buildChatSettingsButton(true),
         el(
           "label",
-          { className: "check-row" },
+          { className: "check-row", title: "이 기기 기억" },
           rememberGuest,
           el("span", { text: "기기 기억" }),
         ),
         el("a", { className: "link-nav", href: "/help.html", text: "안내" }),
       ),
     ),
+    buildMobileBannerToggle(),
     buildChatTrustNotice(),
     el("div", { id: "policy-strip-slot", className: "policy-slot" }),
     el("div", { id: "hierarchy-strip-slot", className: "hierarchy-slot" }),
@@ -4744,6 +4948,7 @@ function renderGuestRoomApp() {
     buildRoomFilterBar(),
     el("main", { id: "main-focus", tabindex: "-1", className: "chat-pane" }, msgScrollBox),
     buildComposer({ isGuest: true }),
+    buildMobileFocusExit(),
   );
 
   appRoot.appendChild(shell);
@@ -4762,6 +4967,7 @@ function renderApp() {
   } else {
     renderOwnerApp();
   }
+  applyMobileUiState();
 }
 
 function bootCurrentRoute() {

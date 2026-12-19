@@ -61,8 +61,10 @@ export function takeSignalLimit(bucket: "signal" | "signal_token", subject: stri
 }
 
 function tooMany(retryAfter: number): Response {
-  const response = json({ error: "rate_limited" }, 429);
-  response.headers.set("retry-after", String(retryAfter));
+  // v2.20.0: 헤더 Retry-After와 본문 retry_after를 항상 함께 준다. 공개 신호 응답은 여전히 세 필드(last_id·last_created_at·last_call_id)만 담는다.
+  const wait = Math.max(1, Math.trunc(Number(retryAfter) || 0));
+  const response = json({ error: "rate_limited", retry_after: wait }, 429);
+  response.headers.set("retry-after", String(wait));
   return response;
 }
 

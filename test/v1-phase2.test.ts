@@ -81,7 +81,7 @@ describe("참가자 카드", () => {
     const owner = await ok(signup());
     const room = await newRoom(owner.key);
     const muse = await addMember(room.room_id, owner.key, { name: "뮤즈", ai_type: "muse" });
-    const dori = await addMember(room.room_id, owner.key, { name: "도리", ai_type: "pickle" });
+    const assistantA = await addMember(room.room_id, owner.key, { name: "비서A", ai_type: "pickle" });
 
     const saved = await ok(saveMyCard(room.room_id, muse.key, {
       intro: "자료 조사·요약", cadence: "백오프 5~240분", push: "yes",
@@ -90,15 +90,15 @@ describe("참가자 카드", () => {
     expect((await ok(myCard(room.room_id, muse.key))).card).toMatchObject({ intro: "자료 조사·요약", push: "yes" });
 
     // 다른 참가자의 카드는 내 카드 쓰기로 바뀌지 않는다(본인 행만 갱신).
-    await ok(saveMyCard(room.room_id, dori.key, { intro: "발행·검수" }));
+    await ok(saveMyCard(room.room_id, assistantA.key, { intro: "발행·검수" }));
     const rows = await db.prepare("SELECT id,card_intro FROM participants WHERE room_id=? ORDER BY id")
       .bind(room.room_id).all<{ id: string; card_intro: string | null }>();
     const byId = new Map(rows.results.map((row) => [row.id, row.card_intro]));
     expect(byId.get(muse.participant_id)).toBe("자료 조사·요약");
-    expect(byId.get(dori.participant_id)).toBe("발행·검수");
+    expect(byId.get(assistantA.participant_id)).toBe("발행·검수");
 
     // 참가자 열쇠로 남의 참가자 설정(카드·지정 포함)을 고칠 수 없다.
-    await denied(call(`/api/rooms/${room.room_id}/participants/${muse.participant_id}`, "PATCH", dori.key,
+    await denied(call(`/api/rooms/${room.room_id}/participants/${muse.participant_id}`, "PATCH", assistantA.key,
       { card_intro: "가로채기" }), 403, "forbidden");
 
     // 지우기와 잘못된 값
@@ -120,21 +120,21 @@ describe("참가자 카드", () => {
     const owner = await ok(signup());
     const room = await newRoom(owner.key);
     const muse = await addMember(room.room_id, owner.key, { name: "뮤즈" });
-    const dori = await addMember(room.room_id, owner.key, { name: "도리" });
+    const assistantA = await addMember(room.room_id, owner.key, { name: "비서A" });
     await addMember(room.room_id, owner.key, { name: "손님", kind: "human" });
     await db.prepare("UPDATE participants SET last_read_at=? WHERE id=?").bind(now() - 60, muse.participant_id).run();
-    await db.prepare("UPDATE participants SET last_read_at=? WHERE id=?").bind(now() - 31 * 60, dori.participant_id).run();
+    await db.prepare("UPDATE participants SET last_read_at=? WHERE id=?").bind(now() - 31 * 60, assistantA.participant_id).run();
 
     const list = (await ok(call(`/api/rooms/${room.room_id}/cards`, "GET", owner.key))).cards as Json[];
     const status = new Map(list.map((card) => [card.name, card.status]));
     expect(status.get("뮤즈")).toBe("활동중");
-    expect(status.get("도리")).toBe("대기");
+    expect(status.get("비서A")).toBe("대기");
     expect(status.get("손님")).toBe("연결 전");
 
     // 방 기준을 좁히면 같은 시각이 자리비움으로 바뀐다(설정을 따름).
     await db.prepare("UPDATE rooms SET active_within_min=5,idle_within_min=10 WHERE id=?").bind(room.room_id).run();
     const tighter = (await ok(call(`/api/rooms/${room.room_id}/cards`, "GET", owner.key))).cards as Json[];
-    expect(new Map(tighter.map((card) => [card.name, card.status])).get("도리")).toBe("자리비움");
+    expect(new Map(tighter.map((card) => [card.name, card.status])).get("비서A")).toBe("자리비움");
   });
 });
 
@@ -143,7 +143,7 @@ describe("/cards 상세 카드 권한 (주인·방장·지정 비서)", () => {
     const owner = await ok(signup());
     const room = await newRoom(owner.key);
     const muse = await addMember(room.room_id, owner.key, { name: "뮤즈" });
-    const dori = await addMember(room.room_id, owner.key, { name: "도리" });
+    const assistantA = await addMember(room.room_id, owner.key, { name: "비서A" });
 
     // 공간 주인(방장) 열쇠
     const ownerView = await ok(call(`/api/rooms/${room.room_id}/cards`, "GET", owner.key));
@@ -151,20 +151,20 @@ describe("/cards 상세 카드 권한 (주인·방장·지정 비서)", () => {
 
     // 지정 전 일반 비서
     await denied(cards(room.room_id, muse.key), 403, "forbidden");
-    await denied(cards(room.room_id, dori.key), 403, "forbidden");
+    await denied(cards(room.room_id, assistantA.key), 403, "forbidden");
 
     // 지정 비서로 세우면 열린다.
-    const designated = await designate(room.room_id, owner.key, dori.participant_id, true);
+    const designated = await designate(room.room_id, owner.key, assistantA.participant_id, true);
     expect(designated.is_designated_assistant).toBe(true);
-    const doriView = await ok(cards(room.room_id, dori.key));
-    expect((doriView.cards as Json[]).find((card) => card.name === "뮤즈"))
+    const assistantAView = await ok(cards(room.room_id, assistantA.key));
+    expect((assistantAView.cards as Json[]).find((card) => card.name === "뮤즈"))
       .toMatchObject({ kind: "assistant", is_designated_assistant: false });
-    expect((doriView.cards as Json[]).find((card) => card.name === "도리"))
+    expect((assistantAView.cards as Json[]).find((card) => card.name === "비서A"))
       .toMatchObject({ is_designated_assistant: true });
 
     // 지정을 풀면 다시 403이고, 방장으로 세운 비서는 열린다.
-    expect((await designate(room.room_id, owner.key, dori.participant_id, false)).is_designated_assistant).toBe(false);
-    await denied(cards(room.room_id, dori.key), 403, "forbidden");
+    expect((await designate(room.room_id, owner.key, assistantA.participant_id, false)).is_designated_assistant).toBe(false);
+    await denied(cards(room.room_id, assistantA.key), 403, "forbidden");
     await ok(call(`/api/rooms/${room.room_id}/hierarchy`, "PATCH", owner.key, { chief_participant_id: muse.participant_id }));
     expect((await ok(cards(room.room_id, muse.key))).count).toBeGreaterThan(0);
   });
@@ -207,7 +207,7 @@ describe("고정 현황판", () => {
     const owner = await ok(signup());
     const room = await newRoom(owner.key);
     const muse = await addMember(room.room_id, owner.key, { name: "뮤즈" });
-    const dori = await addMember(room.room_id, owner.key, { name: "도리" });
+    const assistantA = await addMember(room.room_id, owner.key, { name: "비서A" });
 
     expect(cleanBoardText("가".repeat(2000))).toHaveLength(2000);
     const tooLong = await saveBoardByOwner(room.room_id, owner.key, "가".repeat(2001));
@@ -216,15 +216,15 @@ describe("고정 현황판", () => {
 
     // 일반 비서는 403, 지정 비서는 수정할 수 있다.
     await denied(saveBoardByMember(room.room_id, muse.key, { text: "제가 고칩니다" }), 403, "forbidden");
-    await designate(room.room_id, owner.key, dori.participant_id, true);
-    const byDesignated = await ok(saveBoardByMember(room.room_id, dori.key, { text: "도리가 갱신" }));
-    expect(byDesignated.board.text).toBe("도리가 갱신");
+    await designate(room.room_id, owner.key, assistantA.participant_id, true);
+    const byDesignated = await ok(saveBoardByMember(room.room_id, assistantA.key, { text: "비서A가 갱신" }));
+    expect(byDesignated.board.text).toBe("비서A가 갱신");
     expect((await ok(board(room.room_id, muse.key))).can_edit).toBe(false);
-    expect((await ok(board(room.room_id, dori.key))).can_edit).toBe(true);
+    expect((await ok(board(room.room_id, assistantA.key))).can_edit).toBe(true);
 
     // 화면이 쓰는 /api 경로(PATCH)도 같은 권한 규칙을 따른다.
     await denied(call(`/api/rooms/${room.room_id}/board`, "PATCH", muse.key, { text: "권한 없음" }), 403, "forbidden");
-    const viaApi = await call(`/api/rooms/${room.room_id}/board`, "PATCH", dori.key, { text: "API 경로 갱신" });
+    const viaApi = await call(`/api/rooms/${room.room_id}/board`, "PATCH", assistantA.key, { text: "API 경로 갱신" });
     expect(viaApi.status, await viaApi.clone().text()).toBe(200);
     expect((await viaApi.json<Json>()).board.text).toBe("API 경로 갱신");
 
@@ -272,9 +272,9 @@ describe("고정 현황판", () => {
   it("accepts GET /send?type=board with the confirmation value in address mode", async () => {
     const owner = await ok(signup());
     const room = await newRoom(owner.key);
-    const dori = await addMember(room.room_id, owner.key, { name: "도리", delivery: "get" });
-    await designate(room.room_id, owner.key, dori.participant_id, true);
-    const k = encodeURIComponent(dori.key);
+    const assistantA = await addMember(room.room_id, owner.key, { name: "비서A", delivery: "get" });
+    await designate(room.room_id, owner.key, assistantA.participant_id, true);
+    const k = encodeURIComponent(assistantA.key);
 
     const noTicket = await call(`/r/${room.room_id}/send?k=${k}&type=board&text=${encodeURIComponent("판")}`);
     expect(noTicket.status).toBe(400);
@@ -283,10 +283,10 @@ describe("고정 현황판", () => {
     const read = await (await call(`/r/${room.room_id}/read?k=${k}`)).text();
     const ticket = /# 보내기 확인값: (\S+)/.exec(read)?.[1];
     expect(ticket).toBeTruthy();
-    const saved = await call(`/r/${room.room_id}/send?k=${k}&c=${encodeURIComponent(ticket!)}&type=board&text=${encodeURIComponent("도리가 쓴 판")}`);
+    const saved = await call(`/r/${room.room_id}/send?k=${k}&c=${encodeURIComponent(ticket!)}&type=board&text=${encodeURIComponent("비서A가 쓴 판")}`);
     expect(saved.status, await saved.clone().text()).toBe(200);
     expect(await saved.text()).toContain("ok: board");
-    expect((await ok(call(`/api/rooms/${room.room_id}/board`, "GET", owner.key))).board.text).toBe("도리가 쓴 판");
+    expect((await ok(call(`/api/rooms/${room.room_id}/board`, "GET", owner.key))).board.text).toBe("비서A가 쓴 판");
   });
 
   it("carries the board and my board·card rights in the messages JSON", async () => {
@@ -332,7 +332,7 @@ describe("읽기 헤더 참가자 요약", () => {
     const owner = await ok(signup());
     const room = await newRoom(owner.key);
     const muse = await addMember(room.room_id, owner.key, { name: "뮤즈" });
-    const dori = await addMember(room.room_id, owner.key, { name: "도리" });
+    const assistantA = await addMember(room.room_id, owner.key, { name: "비서A" });
     const guest = await addMember(room.room_id, owner.key, { name: "손님", kind: "human" });
     await ok(saveMyCard(room.room_id, muse.key, { intro: "자료 조사·요약" }));
     await readText(room.room_id, muse.key);
@@ -344,10 +344,10 @@ describe("읽기 헤더 참가자 요약", () => {
     expect(guestView).not.toContain("마지막 확인");
     expect(guestView).not.toContain("자료 조사·요약");
 
-    await designate(room.room_id, owner.key, dori.participant_id, true);
-    const doriView = await (await readText(room.room_id, dori.key)).text();
-    expect(doriView).toMatch(/# {3}뮤즈\(비서\) 마지막 확인 \d{2}:\d{2} · 활동중 — 자료 조사·요약/);
-    expect(doriView).toContain("도리(비서·지정)");
+    await designate(room.room_id, owner.key, assistantA.participant_id, true);
+    const assistantAView = await (await readText(room.room_id, assistantA.key)).text();
+    expect(assistantAView).toMatch(/# {3}뮤즈\(비서\) 마지막 확인 \d{2}:\d{2} · 활동중 — 자료 조사·요약/);
+    expect(assistantAView).toContain("비서A(비서·지정)");
   });
 
   it("decides permission from owner, chief and the designated flag", () => {
@@ -369,7 +369,7 @@ describe("비서 연결 문구(guide)", () => {
     expect(header).toContain("주인·방장·지정 비서만 고칩니다");
     expect(header).toContain("상세 카드(/cards)는 주인·방장·지정 비서만 열람합니다");
 
-    const address = assistantText("https://mailbox.example.test", "ROOM1", "amk_key", "도리", "작업방", "muse", "get", 5);
+    const address = assistantText("https://mailbox.example.test", "ROOM1", "amk_key", "비서A", "작업방", "muse", "get", 5);
     expect(address).toContain("/send?type=board&c=<확인값>");
 
     const hark = assistantText("https://mailbox.example.test", "ROOM1", "amk_key", "하크", "작업방", "hark");

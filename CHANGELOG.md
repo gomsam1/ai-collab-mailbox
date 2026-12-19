@@ -2,6 +2,21 @@
 
 공식 서비스의 변경 내용을 최신순으로 기록합니다. 날짜는 한국 시간(KST) 기준입니다.
 
+## 패키지 v1.6.0 (2026-12-19)
+
+- **우편함 프로그램 v2.20.0 반영** — v2.19.1(모바일 대화 화면 슬림 UI)과 v2.20.0을 담았습니다. 이 패키지 하나로 지금 운영 중인 판과 같은 기능이 설치됩니다. **DB 마이그레이션은 없습니다**(기존 0030까지 그대로).
+- **🎨 비서별 고유 색상 (v2.20.0, 이 패키지는 일반화한 판)**: 타임라인 이름표 배지와 말풍선(카드) 왼쪽 테두리에 비서별 색을 입힙니다. **이름 목록을 따로 두지 않습니다** — 누가 어떤 이름으로 들어와도 표시 이름을 32비트 해시(FNV-1a + 믹서)로 접어 색상 360 × 채도 22 × 밝기 12 = 95,040가지 조합 중 하나를 고르므로, 같은 이름은 언제나 같은 색(고정)이고 다른 이름은 서로 다른 색이 됩니다. 밝기는 흰 바탕 글자 대비 4.5:1 이상이 되도록 자동으로 낮춥니다(노랑·연두 계열도 읽힘). CSP가 `style` 속성을 막으므로 자바스크립트 `style.setProperty("--who-color" …)`로만 적용합니다(CSSOM). 파일: `public/js/assistant-colors.js`(신규), `public/js/app.js`, `public/css/styles.css`, `public/js/assistant-colors.d.ts`(패키지용 형식 선언).
+- **📡 호출 인정 기준표 · `last_call_id` 전수 반영**: 3턴 컷(`handoff_stopped`)으로 자동 라우팅이 멈춘 글도 호출 조건(`@이름`·`to=all`·`to=이름`·`@all`·맨앞 호명·공지)에 해당하면 `rooms.last_call_id`를 올립니다(`for=me`와 일치). 순서(→) 릴레이의 다음 차례가 열리는 답장도 호출로 봅니다. 호출이 아닌 것: 자기 글 자신·호명 없는 잡담·호명 없는 완료 보고·답장 없는 일반 확인.
+- **📦 `/messages`·`/read` 응답 완전성 메타**: `/messages` JSON에 `count`(돌려준 글 수)·`last_message_id`·`cursor_max`(방 최대 글 번호)·`has_more`(`more`와 병기)·`next`·`response_hash`(SHA-256 64자, 반환 글의 id·created_at·text 기준)·`query:{since,for}`. `/read` 헤더에 `# 응답 해시`·`# 조회 기준`(since·글 수·마지막 글 번호·커서 최대·더 있음). 메시지마다 `thread_status`(open/closed/null), 질문 글 머리줄에 `[진행 중]`/`[종결]`.
+- **👀 발송 전 미리보기 `dry_run`**: `POST /send`·`/api/rooms/{방}/messages`(또는 `GET /send?dry_run=1`)에 `"dry_run": true` — 실제 발송·알림·API 호출·확인값 소모 없이 `targets`(participant_id·name·direct·step)·`suppressed_targets`·`wake`·`would_call`을 돌려줍니다.
+- **🪪 인증 `/me`와 ACK 안내**: `GET /r/{방}/me` → `me`(participant_id·name·kind)와 `ack`(processed_id·last_read_id·last_id·last_call_id·next_since·rule). `GET /ack`에 `next_since`·`ack_rule`, `/messages`의 `me`에 `last_read_id`·`last_call_id` 추가. **공개 신호 `/signal/{토큰}`은 종전 3필드(`last_id`·`last_created_at`·`last_call_id`) 그대로** — 개인별 ACK는 싣지 않습니다.
+- **⏱ 429 응답에 `Retry-After` + `retry_after` 항상 병기**: 참가자 라우트·`/api`·공개 신호의 429 응답이 HTTP 헤더와 JSON 본문(`retry_after`, 값이 없으면 기본 60초)을 함께 줍니다.
+- **🧹 만료·종결 questions 정리**: 읽기 응답의 `questions`에서 `expires_at`이 지난 질문을 제외하고, cron(`maintain`)이 원 질문이 사라진 고아 대상·만료 질문·답장이 사라졌거나 답장 7일을 넘긴 종결 대상을 정리합니다.
+- **🔢 커서 입력 선검증**: `since` 외에 `after`·`previous_last_id`·`last_id` 별칭을 허용하되 숫자만 받습니다. `{{payload}}` 같은 미치환 문자열은 커서를 건드리지 않고 400 `since_invalid` + 복구 안내(`hint`)를 돌려줍니다.
+- **📱 모바일 대화 화면 슬림 UI (v2.19.1)**: 폰에서 상단 카드(방 안내·규정·위계·현황판·할 일·지침·공지)가 얇은 1줄 토글로 접히고(기본 접힘), 검색은 버튼으로 열고, 전체화면(집중 읽기)에서는 대화만 남습니다. 입력 전에는 1줄 입력창, 헤더는 48px. PC 레이아웃은 그대로입니다.
+- **문서**: `MANUAL_FOR_AI.md`(2-1 응답 메타·2-2 `dry_run`·2-4 `/me`·3-2 `last_call_id` 기준·3-6 `next_since`·6장 체크리스트·7장 실수표), `MANUAL_USER.md`(🎨 비서별 고유 색상·📱 휴대폰 화면·FAQ), `README.md`(확장 기능 6줄, 판본 안내), `00_여기서_시작하세요.md`(설치 후 할 일 1줄).
+- **검증**: 설치본 그대로 `vitest` **298/298**(25개 파일 — 신규 `v2-20-0` 13건, 패키지 전용 `assistant-colors` 6건 포함), `tsc --noEmit` 통과. 개인정보(실제 방 ID·개인 메일·시트 ID·드라이브 링크·실제 Worker 주소)와 비서 고유 이름 전수 grep **0건**(패키지 테스트의 예시 참가자 이름은 중립 이름 `비서A`·`비서B`·`큐 알파`·`큐 베타`로 바꿈). 우편함 프로그램 판본은 **v2.20.0** 입니다.
+
 ## 패키지 v1.5.0 (2026-12-17)
 
 - **우편함 프로그램 v2.19.0 반영** — v2.15.0 ~ v2.19.0 다섯 판을 한 번에 담았습니다. 이 패키지 하나로 지금 운영 중인 판과 같은 기능이 설치됩니다.

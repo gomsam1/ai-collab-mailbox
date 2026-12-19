@@ -159,7 +159,7 @@ const HINT: Record<string, string> = {
   ticket_invalid: "확인값이 없거나 이미 썼거나 30분이 지났습니다. 방을 다시 읽으세요.",
   duplicate: "같은 내용을 방금 보냈습니다.",
   reply_to_invalid: "reply_to는 이 방에 있는 글 번호여야 합니다.",
-  since_invalid: "since는 0 이상의 글 번호여야 합니다.",
+  since_invalid: "since(또는 after·previous_last_id·last_id)는 0 이상의 글 번호(숫자)여야 합니다. 커서를 바꾸지 말고 GET /signal/{토큰}의 last_id로 공개 신호를 다시 읽어 복구한 뒤 그 값으로 재조회하세요.",
   key_conflict: "키는 한 곳에 한 번만 보내야 합니다.",
   key_epoch_invalid: "서버의 키 세대 설정(KEY_EPOCH)이 없거나 잘못됐습니다. 운영자가 고칠 때까지 키를 쓸 수 없습니다.",
   question_ambiguous: "받을 비서를 한 명으로 구분할 수 없습니다. 방에 표시된 정확한 이름을 사용하세요.",
@@ -214,23 +214,39 @@ export function json(payload: unknown, status = 200): Response {
 
 const plain = (text: string, status = 200) => respond(text, status, "text/plain; charset=utf-8");
 
-function error(code: string, asPlain: boolean): Response {
-  const status = STATUS[code] ?? 400;
-  if (asPlain) return plain(HINT[code] ? `error: ${code}\n${HINT[code]}\n` : `error: ${code}\n`, status);
-  return json({ error: code }, status);
-}
+/** v2.20.0: 429 응답에는 Retry-After HTTP 헤더와 JSON retry_after(초)를 항상 함께 준다.
+ * 재시도 시각이 따로 없으면 이 기본값(초)을 쓴다. */
+export const DEFAULT_RETRY_AFTER = 60;
 
-function retry(e: Refused) {
-  const response = json({ error: e.code, retry_after: e.retryAfter }, 429);
-  response.headers.set("retry-after", String(e.retryAfter));
+function rateLimited(code: string, wait: number | undefined, asPlain: boolean, extra: Record<string, unknown> = {}): Response {
+  const numeric = Math.trunc(Number(wait) || 0);
+  const seconds = Math.max(1, numeric > 0 ? numeric : DEFAULT_RETRY_AFTER);
+  const response = asPlain
+    ? plain(`error: ${code}\nretry_after: ${seconds}\n${HINT[code] ?? ""}\n`, 429)
+    : json({ error: code, retry_after: seconds, ...extra }, 429);
+  response.headers.set("retry-after", String(seconds));
   return response;
 }
 
+function error(code: string, asPlain: boolean): Response {
+  const status = STATUS[code] ?? 400;
+  // v2.20.0: 429면 Retry-After 헤더와 retry_after 본문을 항상 채운다(값이 없으면 기본값).
+  if (status === 429) return rateLimited(code, undefined, asPlain);
+  if (asPlain) return plain(HINT[code] ? `error: ${code}\n${HINT[code]}\n` : `error: ${code}\n`, status);
+  // v2.20.0: 커서 입력 오류에는 복구 안내(hint)를 함께 준다.
+  return json(code === "since_invalid" && HINT[code] ? { error: code, hint: HINT[code] } : { error: code }, status);
+}
+
+function retry(e: Refused) {
+  return rateLimited(e.code, e.retryAfter, false);
+}
+
 export function dailyCapacityResponse(reason: DailyCapacity, asPlain = false) {
+  const wait = reason.retryAfter ?? DEFAULT_RETRY_AFTER;
   const response = asPlain
-    ? plain("error: quota\n" + reason.notice + "\n", 429)
-    : json({ error: "quota", scope: reason.scope, message: reason.notice, retry_after: reason.retryAfter, limit: reason.postLimit }, 429);
-  if (reason.retryAfter !== undefined) response.headers.set("retry-after", String(reason.retryAfter));
+    ? plain("error: quota\n" + reason.notice + "\nretry_after: " + wait + "\n", 429)
+    : json({ error: "quota", scope: reason.scope, message: reason.notice, retry_after: wait, limit: reason.postLimit }, 429);
+  response.headers.set("retry-after", String(wait));
   return response;
 }
 
@@ -588,7 +604,14 @@ export type ReadMeta = {
   /** v1 3단계: 진행 중 작업(최대 TASK_HEADER_LINES+1건)과 전체 건수. */
   tasks: TaskView[];
   taskTotal: number;
+  /** v2.20.0: 이번 조회에 실제로 쓴 시작 커서(글 번호). 응답의 `query.since`·`# 조회 기준`에 그대로 낸다. */
+  start: number;
 };
+
+/** v2.20.0: 응답 완전성 검증값. 반환한 글의 (번호, 작성 시각, 본문) 목록을 JSON으로 만든 SHA-256(전체 64자)이다. */
+export async function readResponseHash(messages: { id: number; created_at: number; body: string }[]): Promise<string> {
+  return sha256hex(JSON.stringify(messages.map((m) => [m.id, m.created_at, m.body])));
+}
 
 export type ReadOptions = { forMe?: boolean };
 
@@ -700,7 +723,7 @@ export async function readWithTicket(
   const catchingUp = indexedHumanId > delivered && more && progress > start;
   if (cooling && freshHumanId <= who.last_read_id && !catchingUp)
     throw new Refused("rate_limited", guardedAt + cooldown - now);
-  const context = who.space_id && ids.length ? await questionContext(db, who.room_id, ids, cutoff) : null;
+  const context = who.space_id && ids.length ? await questionContext(db, who.room_id, ids, cutoff, now) : null;
   const relay = limited && Boolean(await hasRelay(db, who.id).first());
   const storedTicket = withTicket && !reusable ? "amt_" + token(16) : "";
   const statements = who.space_guard ? [who.space_guard] : [];
@@ -826,7 +849,7 @@ export async function readWithTicket(
   // 규정 버전이나 내 확인(ack) 상태가 바뀌면 폴링 304가 새 규정 알림을 가리지 않도록 함께 넣는다.
   const etag = '"' + (await sha256hex(`${who.room_id}\u0000${who.id}\u0000${delivered}\u0000${visible.length}\u0000${more ? 1 : 0}\u0000${who.board_updated_at ?? 0}\u0000${taskSignature}\u0000${who.policy_version ?? ""}\u0000${who.policy_effective_date ?? ""}\u0000${who.acknowledged_policy_version ?? ""}\u0000${who.acknowledged_policy_at ?? ""}\u0000${who.acknowledged_policy_by ?? ""}`)).slice(0, 20) + '"';
   return [page, more, ticket, questions, turns, next, previous,
-    { visible, total: page.length, check, etag, forMe: Boolean(options.forMe), tasks, taskTotal }];
+    { visible, total: page.length, check, etag, forMe: Boolean(options.forMe), tasks, taskTotal, start }];
 }
 
 function sendAdmission(env: Env, who: Participant, now: number, day: number, estimatedWrites: number) {
@@ -877,6 +900,29 @@ export type SendMeta = {
   expires?: unknown;
   /** v1 3단계: 이 글이 보고하는 작업 글 번호(type=result 또는 상태 표기와 함께). */
   task?: unknown;
+};
+
+/** v2.20.0: 발송 전 수신자 미리보기(dry_run) 대상 하나. 개인정보 없이 참가자 id·이름·호명 방식만 준다. */
+export type SendPreviewTarget = { participant_id: string; name: string; direct: boolean; step: number | null };
+/** v2.20.0: 실제 발송·알림 없이 이 글이 깨울 대상만 돌려주는 미리보기. */
+export type SendPreview = {
+  dry_run: true;
+  type: MsgType;
+  notice: boolean;
+  to: string | null;
+  priority: Priority;
+  deadline: string | null;
+  expires_at: string | null;
+  text_length: number;
+  handoff_stopped: boolean;
+  would_call: boolean;
+  targets: SendPreviewTarget[];
+  suppressed_targets: SendPreviewTarget[];
+  wake: { webhook: string[]; api: string[] };
+};
+export type SendResult = {
+  id: number; call: WebhookBatch | null; agents: AgentBatch | null; handoffStopped: boolean;
+  priorityDowngraded: boolean; type: MsgType; dry_run?: boolean; preview?: SendPreview;
 };
 
 /** 작업 글 한 건(글 본문·기한 포함). 없거나 보관 기간이 지난 글이면 null. */
@@ -949,7 +995,8 @@ export async function sendMessage(
   upload?: () => Promise<ImageData> | ImageData,
   notice: unknown = false,
   meta: SendMeta = {},
-): Promise<{ id: number; call: WebhookBatch | null; agents: AgentBatch | null; handoffStopped: boolean; priorityDowngraded: boolean; type: MsgType }> {
+  dryRun = false,
+): Promise<SendResult> {
   if (await exhausted(env, "send", who.id) ||
       (!who.space_guard && await exhausted(env, "send_day", who.id)))
     throw new Refused("rate_limited");
@@ -968,6 +1015,9 @@ export async function sendMessage(
   let handoffStopped = false;
   let callTargets: WebhookTarget[] = [];
   let agentTargets: AgentTarget[] = [];
+  /** v2.20.0: 3턴 컷과 무관하게 호출 조건에 해당한 원래 대상(미리보기·last_call_id 판정용)과 id→이름 표. */
+  let wantedPreview: ReturnType<typeof routeQuestion> = [];
+  const memberNames = new Map<string, string>();
   const now = nowSeconds();
   let reusable: boolean;
   let image: ImageData | undefined;
@@ -1030,8 +1080,8 @@ export async function sendMessage(
       }
     }
     replyTo = replyId(reply);
-    if (requireTicket && !ticket) throw new Refused("ticket_missing");
-    reusable = ticket !== null && await verifyReusableTicket(env.SOURCE_HASH_KEY, who, ticket, now, TICKET_SECONDS);
+    if (requireTicket && !ticket && !dryRun) throw new Refused("ticket_missing");
+    reusable = !dryRun && ticket !== null && await verifyReusableTicket(env.SOURCE_HASH_KEY, who, ticket, now, TICKET_SECONDS);
     // v1 3단계: 이 글이 어떤 작업에 대한 보고·진전인지 정한다(task=·reply_to=작업글·본문 #번호).
     const explicitTask = meta.task === undefined || meta.task === null || meta.task === "" ? null : cleanTaskId(meta.task);
     const marker = markerStatusOf(body);
@@ -1058,6 +1108,7 @@ export async function sendMessage(
           " FROM participants WHERE room_id=? AND kind='assistant' AND revoked=0 AND id<>? ORDER BY created_at,rowid",
       ).bind(who.room_id, who.id).all<MemberRow>()).results
       : [];
+    for (const member of members) memberNames.set(member.id, member.name);
     if (who.kind === "human") {
       chainDepth = 0;
     } else {
@@ -1086,6 +1137,7 @@ export async function sendMessage(
       : [];
     // 비서끼리 연속 3턴을 넘긴 4번째 글부터는 다른 비서를 자동으로 부르지 않고 멈춘다(사람 글·방장의 전체 호출에서 다시 시작).
     handoffStopped = who.kind !== "human" && wanted.length > 0 && chainDepth > 3;
+    wantedPreview = wanted;
     targets = handoffStopped ? [] : wanted;
     // v2.18.0 ②: 본문에 @all·@전체가 있고 to가 비어 있으면 to='all'을 채운다(화면 칩·?for=me 정확도).
     // 가드: 답장(reply_to)·대신 올림(relayed_for) 글과 3턴 컷(handoffStopped) 글은 제외한다.
@@ -1151,9 +1203,24 @@ export async function sendMessage(
     throw e;
   }
   const route = targets.length ? JSON.stringify(targets) : null;
-  // v2.18.0 ①: 실제 라우팅·호출이 일어난 글인가(사람 글 human_origin=1, 유효한 question_route/공지·전체 호출).
-  // handoffStopped로 차단된 글은 targets가 비어 제외된다.
-  const isCall = isNotice || (!handoffStopped && targets.length > 0) || (relayedFor === null && who.kind === "human");
+  // v2.20.0 호출 인정 기준표: ① [공지]·type=notice ② 호출 대상이 있던 글(to=all·명시 수신자·@이름·맨앞 호명·전체 호출).
+  //  3턴 컷(handoff_stopped)으로 자동 라우팅만 멈춘 글도 호출 조건에 해당하면 예외 없이 last_call_id를 올린다(for=me와 일치).
+  //  ③ 사람 글(human_origin=1) ④ 순서 릴레이(→)의 차례가 열리는 답장 — ④는 아래 UPDATE의 조건으로 판정한다.
+  //  호출이 아닌 것: 내가 쓴 글 자신(전역 카운터는 남의 호명에만 반응), 답장 없는 잡담, 호명 없는 완료 보고.
+  const isCall = isNotice || wantedPreview.length > 0 || (relayedFor === null && who.kind === "human");
+  if (dryRun) {
+    const outline = (list: ReturnType<typeof routeQuestion>): SendPreviewTarget[] =>
+      list.map((t) => ({ participant_id: t.id, name: memberNames.get(t.id) ?? "", direct: Boolean(t.direct), step: t.step ?? null }));
+    return {
+      id: 0, call: null, agents: null, handoffStopped, priorityDowngraded, type: msgType, dry_run: true,
+      preview: {
+        dry_run: true, type: msgType, notice: isNotice, to: msgTo, priority, deadline, expires_at: expiresAt,
+        text_length: body.length, handoff_stopped: handoffStopped, would_call: isCall,
+        targets: outline(targets), suppressed_targets: handoffStopped ? outline(wantedPreview) : [],
+        wake: { webhook: callTargets.map((c) => c.name), api: agentTargets.map((a) => a.name) },
+      },
+    };
+  }
   const imageSha = image && await imageDigest(image.data);
   // Two different displayed authors may legitimately share an attachment.
   const digest = await sha256hex(imageSha ? "image:" + imageSha + "\0" + (relayedFor ?? "") + "\0" + body : body);
@@ -1265,13 +1332,13 @@ export async function sendMessage(
       (who.kind === "assistant" || relayedFor !== null)) {
     statements.push(answeredQuestionStatement(env.DB, who, digest, now, relayedFor, referencedIds(body)));
   }
-  // v2.18.0 ①: 실제 호출이 일어난 글일 때만 방의 마지막 호출 글 번호를 같은 트랜잭션에서 올린다.
-  // 공개 신호는 rooms 행을 이미 읽으므로 추가 DB 읽기 0. 글 삽입이 거절되면 방금 넣은 글이 없어 그대로다.
-  if (isCall) {
+  // v2.20.0 호출 인정 기준표: isCall에 더해, 순서 릴레이(→)의 차례가 열린 답장(question_targets.preceding_reply_id가
+  // 이 글 번호가 됨)도 호출로 본다. 그래야 for=me의 relay_turns와 last_call_id가 어긋나지 않는다.
+  if (isCall || replyTo !== null) {
+    const newMessage = "(SELECT MAX(id) FROM messages WHERE room_id=?1 AND participant_id=?2 AND body_hash=?3 AND created_at=?4)";
     statements.push(env.DB.prepare(
-      "UPDATE rooms SET last_call_id=COALESCE((" +
-        "SELECT MAX(id) FROM messages WHERE room_id=?1 AND participant_id=?2 AND body_hash=?3 AND created_at=?4)," +
-        "last_call_id,0) WHERE id=?1",
+      "UPDATE rooms SET last_call_id=COALESCE(" + newMessage + ",last_call_id,0) WHERE id=?1" +
+        (isCall ? "" : " AND EXISTS(SELECT 1 FROM question_targets t WHERE t.preceding_reply_id=" + newMessage + ")"),
     ).bind(who.room_id, who.id, digest, now));
   }
   let result;
@@ -1374,7 +1441,7 @@ export function renderRead(
   pinned: PinnedNotice | null = null,
   hierarchy: RoomHierarchy | null = null,
   meta: { total?: number; check?: NextCheck; forMe?: boolean; boardLines?: string[]; rosterLines?: string[];
-    tasks?: TaskView[]; taskTotal?: number; policyLines?: string[] } = {},
+    tasks?: TaskView[]; taskTotal?: number; policyLines?: string[]; hash?: string; start?: number; cursorMax?: number } = {},
 ): string {
   // Body lines are indented by 4 spaces, so a body can never start a line that looks like a header ('#'),
   // a message ('[') or a separator; '&', '<' and '>' are HTML-escaped.
@@ -1404,6 +1471,11 @@ export function renderRead(
     `# 새 글: ${messages.length}개` +
       (meta.forMe ? ` (전체 ${meta.total ?? messages.length}개 중 나에게 온 글만)` : "") +
       (more ? " (더 있음: 다시 읽으세요)" : ""),
+    // v2.20.0: 응답 완전성 검증값과 조회 기준을 헤더에도 적는다(받은 수 == 글 수일 때만 커서 저장).
+    ...(meta.hash ? [`# 응답 해시: ${meta.hash}`] : []),
+    ...(meta.start !== undefined
+      ? [`# 조회 기준: since ${meta.start}${meta.forMe ? " · for=me" : ""} · 글 수 ${messages.length} · 마지막 글 번호: ${messages.length ? messages[messages.length - 1].id : "없음"} · 커서 최대: ${meta.cursorMax ?? "unknown"} · 더 있음: ${more ? "예" : "아니오"}`]
+      : []),
     ...(meta.check
       ? [`# 다음 확인 권장: ${meta.check.at} (${meta.check.minutes}분 후)`, `# 권장 사유: ${meta.check.reason}`]
       : []),
@@ -1413,6 +1485,11 @@ export function renderRead(
     lines.push(`# ${label}: #${q.question_id}${q.step ? ` (순서 ${q.step})` : ""}`);
   }
   if (next && (messages.length || more)) lines.push(`# 다음 since: ${next}`);
+  // v2.20.0: 질문(지시) 글의 스레드 상태 — 아직 답을 기다리면 [진행 중], 모두 답했으면 [종결].
+  const threadState = new Map<number, "open" | "closed">();
+  for (const q of questions) {
+    if (threadState.get(q.question_id) !== "open") threadState.set(q.question_id, q.reply_id === null ? "open" : "closed");
+  }
   lines.push("---");
   for (const m of messages) {
     const relay = m.relayed_for ? " [사용자가 대신 올림]" : "";
@@ -1421,7 +1498,9 @@ export function renderRead(
     // 유형·수신자·우선순위·기한은 기본값이면 빈 문자열이라 기존 머리줄 형식이 그대로다.
     const tag = escapeHtml(typeTag(m));
     const expired = isExpired(m, nowSeconds()) ? " [만료됨]" : "";
-    lines.push(`[${m.id}] ${when(m.created_at)} ${escapeHtml(m.sender)}(${kindLabel(m.sender_kind)})${relay}${tag}${reply}${notice}${expired}`);
+    const thread = threadState.get(m.id);
+    const threadTag = thread === "open" ? " [진행 중]" : thread === "closed" ? " [종결]" : "";
+    lines.push(`[${m.id}] ${when(m.created_at)} ${escapeHtml(m.sender)}(${kindLabel(m.sender_kind)})${relay}${tag}${reply}${notice}${expired}${threadTag}`);
     if (m.image) lines.push(`[이미지 #${m.id} ${m.image.mime} ${Math.ceil(m.image.bytes / 1000)}KB ${m.image.width}×${m.image.height}]`);
     if (m.body) for (const line of m.body.split("\n")) lines.push("    " + escapeHtml(line));
   }
@@ -1437,11 +1516,19 @@ export function renderRead(
   return lines.join("\n") + "\n";
 }
 
+const CURSOR_PARAMS = ["since", "after", "previous_last_id", "last_id"] as const;
+
+/** v2.20.0: 커서 치이 입력（since 우선, after·previous_last_id·last_id 별칭 허용）을 숫자로 선검증한다.
+ *  비어 있으면 null(기존 커서 사용), 숫자가 아니면(예: 미치환 `{{payload}}`) 커서를 건드리지 않고 since_invalid로 거부한다. */
 export function sinceOf(url: URL): number | null {
-  const raw = url.searchParams.get("since");
-  if (raw === null || raw === "") return null;
-  if (!/^\d{1,15}$/.test(raw)) throw new Refused("since_invalid");
-  return Number(raw);
+  let chosen: number | null = null;
+  for (const name of CURSOR_PARAMS) {
+    const raw = url.searchParams.get(name);
+    if (raw === null || raw === "") continue;
+    if (!/^\d{1,15}$/.test(raw)) throw new Refused("since_invalid");
+    if (chosen === null) chosen = Number(raw);
+  }
+  return chosen;
 }
 
 export function imageMessageId(value: string) {
@@ -2038,6 +2125,23 @@ function taskPlainBody(result: { action: TaskAction; task: TaskView }): string {
     `assignee: ${t.assignee_name ?? ""}\n` + (t.lease_expired ? "lease_expired: 1\n" : "");
 }
 
+/** v2.20.0: ACK 규약 문구. GET /ack·GET /me 응답에 함께 실어 보낸다. */
+export const ACK_RULE =
+  "processed_id는 실제로 읽고 처리한 연속 구간의 마지막 글 번호까지만 올리세요. 중간을 건너뛴 번호를 올리면 읽지 않은 글이 ACK 구간 안으로 묻힙니다. 다음 조회는 since=processed_id(또는 after=processed_id)로 이어가세요.";
+
+/** 보관 기간 안에서 지금 읽을 수 있는 마지막 글 번호(공개 신호·/ack와 같은 규칙: 최신 글이 만료됐으면 최대 20개 되짚기). */
+async function latestVisibleId(db: D1Database, roomId: string, cutoff: number, now: number): Promise<number> {
+  const latest = await db.prepare(
+    "SELECT id,created_at,expires_at FROM messages WHERE room_id=? AND created_at>? ORDER BY id DESC LIMIT 1",
+  ).bind(roomId, cutoff).first<{ id: number; created_at: number; expires_at: string | null }>();
+  if (!latest) return 0;
+  if (!isExpired(latest, now)) return latest.id;
+  const older = await db.prepare(
+    "SELECT id,created_at,expires_at FROM messages WHERE room_id=? AND created_at>? ORDER BY id DESC LIMIT 20",
+  ).bind(roomId, cutoff).all<{ id: number; created_at: number; expires_at: string | null }>();
+  return older.results.find((row) => !isExpired(row, now))?.id ?? 0;
+}
+
 // ---- participant routes -----------------------------------------------------------------------------
 async function participantRoute(
   request: Request, env: Env, url: URL, roomId: string, action: string, ctx?: ExecutionContext,
@@ -2067,6 +2171,8 @@ async function participantRoute(
           rosterLines: rosterTextLines(roster.results, presenceOptions(who, nowSeconds(), canManageRoom(who))),
           tasks: meta.tasks, taskTotal: meta.taskTotal,
           policyLines: policyTextLines(policy, who, roomId),
+          hash: await readResponseHash(meta.visible), start: meta.start,
+          cursorMax: (await env.DB.prepare("SELECT COALESCE(MAX(id),0) AS v FROM messages WHERE room_id=?").bind(roomId).first<number>("v")) ?? 0,
         }));
       response.headers.set("etag", meta.etag);
       return response;
@@ -2088,6 +2194,18 @@ async function participantRoute(
       const leaseHours = leaseHoursOf(who.task_lease_hours);
       const policy = policyOf(who);
       const ackState = policyStatus(policy, who);
+      const now = nowSeconds();
+      // v2.20.0: 질문(지시) 글의 스레드 상태(open/closed)를 메시지마다 붙인다.
+      const threadState = new Map<number, "open" | "closed">();
+      for (const question of questions) {
+        if (threadState.get(question.question_id) !== "open") {
+          threadState.set(question.question_id, question.reply_id === null ? "open" : "closed");
+        }
+      }
+      const responseHash = await readResponseHash(meta.visible);
+      const lastMessageId = meta.visible.length ? meta.visible[meta.visible.length - 1].id : null;
+      // v2.20.0: 서버가 보유한 이 방의 실제 마지막 글 번호(cursor_max). 응답이 잘렸을 때 since로 되돌려 재조회하는 기준.
+      const cursorMax = (await env.DB.prepare("SELECT COALESCE(MAX(id),0) AS v FROM messages WHERE room_id=?").bind(roomId).first<number>("v")) ?? 0;
       const response = json({
         notice: TRUST_NOTICE.join(" "),
         room: { name: who.room_name, hierarchy, board: boardFromRoom(who), policy,
@@ -2099,10 +2217,17 @@ async function participantRoute(
           can_edit_policy: canSetPolicy(who),
           policy_ack: ackState,
           processed_id: Number(who.processed_message_id ?? 0),
+          last_read_id: Number(who.last_read_id ?? 0),
+          last_call_id: Math.max(0, Number(who.last_call_id ?? 0) || 0),
           card: cardPayload({ card_intro: who.card_intro ?? null, card_cadence: who.card_cadence ?? null, card_push: who.card_push ?? null }),
         },
         policy_warning: policy && ackState.needs_acknowledgement ? policyWarning(policy, who) : null,
         for_me: meta.forMe,
+        // v2.20.0: 응답 완전성 검증·조회 기준·페이지 정보. `more`는 유지하고 `has_more`를 나란히 준다.
+        query: { since: meta.start, for: meta.forMe ? "me" : null },
+        count: meta.visible.length,
+        last_message_id: lastMessageId,
+        cursor_max: cursorMax,
         new_count: meta.visible.length,
         total_count: meta.total,
         next_check: meta.check,
@@ -2120,13 +2245,16 @@ async function participantRoute(
           priority: m.priority ?? "normal",
           deadline: m.deadline ?? null,
           expires_at: m.expires_at ?? null,
-          expired: isExpired(m, nowSeconds()),
+          expired: isExpired(m, now),
           status: statusOf(m.body),
-          task: messageTask(m, nowSeconds(), leaseHours, { id: who.id }),
+          thread_status: threadState.get(m.id) ?? null,
+          task: messageTask(m, now, leaseHours, { id: who.id }),
           ...(m.image ? { image: m.image } : {}),
         })),
         more,
+        has_more: more,
         next,
+        response_hash: responseHash,
         ...(ticket ? { ticket } : {}),
         questions,
         relay_turns: turns,
@@ -2156,9 +2284,12 @@ async function participantRoute(
         const result = await taskCommand(env, who, command, q.get("task"), { value: q.get("c"), required: true });
         return plain(taskPlainBody(result));
       }
+      const dryRun = ["1", "true", "yes"].includes((q.get("dry_run") ?? "").trim().toLowerCase());
       const sent = await sendMessage(env, who, q.get("text"), q.get("reply_to"), q.get("c"), true, null, undefined,
         false, { type: q.get("type"), to: q.get("to"), priority: q.get("priority"), deadline: q.get("deadline"),
-          expires: q.get("expires"), task: q.get("task") });
+          expires: q.get("expires"), task: q.get("task") }, dryRun);
+      // v2.20.0: dry_run은 실제 발송·알림·확인값 소모 없이 깔운 대상만 돌려준다.
+      if (sent.dry_run) return json({ ok: true, ...sent.preview });
       afterSend(env, ctx, sent, base);
       return plain(`ok: ${sent.id}\n` + (sent.type !== "chat" ? `type: ${sent.type}\n` : "") +
         (sent.handoffStopped ? "handoff_stopped: 1\n" : "") +
@@ -2193,10 +2324,13 @@ async function participantRoute(
       const image = Object.hasOwn(data, "image_base64") || Object.hasOwn(data, "image_type");
       if (image && (!header || !/^application\/json(?:\s*;|$)/i.test(request.headers.get("content-type") ?? "")))
         throw new Refused("image_unsupported");
+      // v2.20.0: 발송 전 수신자 미리보기 — `dry_run: true`면 실제 발송·알림·API 호출·사용량 차감 없이 깔운 대상만 반환.
+      const dryRun = data.dry_run === true || data.dry_run === "true" || data.dry_run === 1 || data.dry_run === "1";
       const sent = await sendMessage(env, who, data.text, data.reply_to, null, false, null,
-        image ? () => inspectImage(data.image_type, decodeImageBase64(data.image_base64, maximum), maximum, maximumEdge) : undefined,
+        image && !dryRun ? () => inspectImage(data.image_type, decodeImageBase64(data.image_base64, maximum), maximum, maximumEdge) : undefined,
         false, { type: data.type, to: data.to, priority: data.priority, deadline: data.deadline, expires: data.expires,
-          task: data.task });
+          task: data.task }, dryRun);
+      if (sent.dry_run) return json({ ok: true, ...sent.preview });
       afterSend(env, ctx, sent, base);
       return json({ ok: true, id: sent.id, type: sent.type, handoff_stopped: sent.handoffStopped,
         ...(sent.priorityDowngraded ? { priority_downgraded: true } : {}) });
@@ -2374,24 +2508,17 @@ async function participantRoute(
         if (wait) throw new Refused("rate_limited", wait);
         // last_id·last_call_id 는 공개 신호와 같은 규칙(보관 기간·만료 반영, last_call_id는 last_id 이하)으로 낸다.
         const cutoff = retentionCutoff(who.retention_days, now);
-        const latest = await env.DB.prepare(
-          "SELECT id,created_at,expires_at FROM messages WHERE room_id=? AND created_at>? ORDER BY id DESC LIMIT 1",
-        ).bind(who.room_id, cutoff).first<{ id: number; created_at: number; expires_at: string | null }>();
-        let lastId = 0;
-        if (latest && !isExpired(latest, now)) lastId = latest.id;
-        else if (latest) {
-          // 최신 글이 만료된 경우에만 최대 20개를 되짚는다(평소에는 한 행만 읽는다).
-          const older = await env.DB.prepare(
-            "SELECT id,created_at,expires_at FROM messages WHERE room_id=? AND created_at>? ORDER BY id DESC LIMIT 20",
-          ).bind(who.room_id, cutoff).all<{ id: number; created_at: number; expires_at: string | null }>();
-          lastId = older.results.find((row) => !isExpired(row, now))?.id ?? 0;
-        }
+        const lastId = await latestVisibleId(env.DB, who.room_id, cutoff, now);
         const lastCallId = Number(who.last_call_id ?? 0) || 0;
+        const processed = Number(who.processed_message_id ?? 0) || 0;
         return json({
           ok: true,
-          processed_id: Number(who.processed_message_id ?? 0) || 0,
+          processed_id: processed,
           last_id: lastId,
           last_call_id: Math.max(0, Math.min(lastCallId, lastId)),
+          // v2.20.0: ACK는 실제로 읽고 처리한 연속 구간까지만 — 규약과 다음 조회 시작을 함께 안내한다.
+          next_since: processed,
+          ack_rule: ACK_RULE,
         });
       }
       const header = request.headers.has("x-mailbox-key");
@@ -2436,7 +2563,37 @@ async function participantRoute(
       throw e;
     }
   }
-  if (["read", "messages", "send", "card", "cards", "board", "board-history", "tasks", "policy", "ack"].includes(action))
+  // ---- v2.20.0: 참가자 인증 /me — 내 신분과 ack.processed_id(공개 신호에는 절대 싣지 않는다) ----
+  if (action === "me") {
+    try {
+      if (request.method !== "GET") throw new Refused("method_not_allowed");
+      // 읽기 카운터를 쓰지 않는 가벼운 조회다(/ack GET과 같은 정책).
+      const who = await authenticate(env, request, roomId, keyFrom(request, url), "read", true);
+      const now = nowSeconds();
+      const cutoff = retentionCutoff(who.retention_days, now);
+      const lastId = await latestVisibleId(env.DB, who.room_id, cutoff, now);
+      const processed = Number(who.processed_message_id ?? 0) || 0;
+      const lastCallId = Number(who.last_call_id ?? 0) || 0;
+      return json({
+        ok: true,
+        room_id: who.room_id,
+        me: { participant_id: who.id, name: who.name, kind: who.kind },
+        ack: {
+          processed_id: processed,
+          last_read_id: Number(who.last_read_id ?? 0),
+          last_id: lastId,
+          last_call_id: Math.max(0, Math.min(lastCallId, lastId)),
+          next_since: processed,
+          rule: ACK_RULE,
+        },
+      });
+    } catch (e) {
+      if (e instanceof DailyCapacity) throw e;
+      if (e instanceof Refused) return e.retryAfter ? retry(e) : error(e.code, false);
+      throw e;
+    }
+  }
+  if (["read", "messages", "send", "card", "cards", "board", "board-history", "tasks", "policy", "ack", "me"].includes(action))
     return error("method_not_allowed", action === "read" || action === "send");
   return error("not_found", false);
 }

@@ -161,8 +161,8 @@ describe("공개 신호 주소", () => {
     for (let i = 0; i < 180; i += 1) expect((await signalGet(token)).status, `call ${i + 1}`).toBe(200);
     const limited = await signalGet(token);
     expect(limited.status).toBe(429);
-    expect(await limited.json()).toEqual({ error: "rate_limited" });
     const retryAfter = Number(limited.headers.get("retry-after"));
+    expect(await limited.json()).toEqual({ error: "rate_limited", retry_after: retryAfter });
     expect(retryAfter).toBeGreaterThan(0);
     expect(retryAfter).toBeLessThanOrEqual(60);
     // 다른 출발지는 영향받지 않는다(비서마다 따로 폴링해도 서로 막지 않는다).
@@ -185,7 +185,7 @@ describe("공개 신호 주소", () => {
     }
     const limited = await signalGet(token, { "cf-connecting-ip": "203.0.113.4" });
     expect(limited.status).toBe(429);
-    expect(await limited.json()).toEqual({ error: "rate_limited" });
+    expect(await limited.json()).toMatchObject({ error: "rate_limited", retry_after: Number(limited.headers.get("retry-after")) });
     expect(Number(limited.headers.get("retry-after"))).toBeGreaterThan(0);
   });
 

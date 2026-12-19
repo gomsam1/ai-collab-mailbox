@@ -1,6 +1,7 @@
 import { DailyCapacity, dayStart, readWriteEstimate, reserveBulk, roomDeletionCost } from "./budget";
 import { CLOSED_ROOM_OWNER, SECONDS_PER_DAY } from "./retention";
 import { refusal } from "./transaction";
+import { isoEpoch } from "./message-meta";
 
 const PAGE = 120;
 const MESSAGE_SCAN = 480;
@@ -16,9 +17,39 @@ const setCursor = (db: D1Database, key: string, value: number) => db.prepare(
   "INSERT INTO mailbox_meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE value<>excluded.value",
 ).bind(key, value);
 
+const QUESTION_SCAN = 200;
+/** v2.20.0: 만료·종결된 questions 자동 정리(바운드된 소량 삭제).
+ *  ① 원 질문 글이 사라진 고아 대상 ② expires_at이 지난 질문의 대상 ③ 답장이 보관 기간을 넘겨 사라진 종결 대상
+ *  ④ 답장이 달린 지 7일을 넘긴 종결 대상(답변 완료 표시를 오래된 글에만 남긴다). 오류는 삼켜서 다른 정리를 막지 않는다. */
+async function sweepQuestions(db: D1Database, now: number): Promise<void> {
+  try {
+    await db.prepare("DELETE FROM question_targets WHERE NOT EXISTS" +
+      " (SELECT 1 FROM messages q WHERE q.id=question_targets.question_id)").run();
+    const rows = await db.prepare(
+      "SELECT DISTINCT q.id AS id, q.expires_at AS expires_at FROM question_targets t" +
+      " JOIN messages q ON q.id=t.question_id WHERE q.expires_at IS NOT NULL LIMIT ?",
+    ).bind(QUESTION_SCAN).all<{ id: number; expires_at: string }>();
+    const expired = rows.results.filter((row) => {
+      const at = isoEpoch(row.expires_at);
+      return at !== null && at <= now;
+    }).map((row) => row.id);
+    if (expired.length) {
+      await db.prepare("DELETE FROM question_targets WHERE question_id IN (SELECT value FROM json_each(?))")
+        .bind(JSON.stringify(expired)).run();
+    }
+    await db.prepare("DELETE FROM question_targets WHERE reply_id IS NOT NULL AND NOT EXISTS" +
+      " (SELECT 1 FROM messages a WHERE a.id=question_targets.reply_id)").run();
+    await db.prepare("DELETE FROM question_targets WHERE reply_id IS NOT NULL AND reply_id IN" +
+      " (SELECT id FROM messages WHERE created_at <= ?)").bind(now - 7 * SECONDS_PER_DAY).run();
+  } catch {
+    // 다음 cron에서 다시 시도한다.
+  }
+}
+
 export async function maintain(db: D1Database, now: number): Promise<number> {
   const day = dayStart();
   let removed = 0;
+  await sweepQuestions(db, now);
   try {
     const estimate = await readWriteEstimate(db, day);
     if (estimate >= CRON_CEILING) return 0;

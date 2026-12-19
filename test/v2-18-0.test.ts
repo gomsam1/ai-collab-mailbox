@@ -88,7 +88,7 @@ describe("v2.18.0 ④ 규정 확인 대행 표시", () => {
     const { owner, room } = await ownRoom();
     const chief = await addAssistant(room.room_id, owner.key, "피클 비서");
     const muse = await addAssistant(room.room_id, owner.key, "뮤즈", "muse");
-    const dori = await addAssistant(room.room_id, owner.key, "도리");
+    const assistantA = await addAssistant(room.room_id, owner.key, "비서A");
     await ok(call(`/api/rooms/${room.room_id}/hierarchy`, "PATCH", owner.key,
       { chief_participant_id: chief.participant_id }));
     await ok(call(`/r/${room.room_id}/policy`, "PATCH", chief.key, POLICY));
@@ -142,19 +142,19 @@ describe("v2.18.0 ④ 규정 확인 대행 표시", () => {
 
     // 공간 주인(공간 열쇠) 경로도 대행자를 기록한다(대행자 = 공간 주인 자리).
     const byOwner = await ok(call(`/api/rooms/${room.room_id}/policy/ack`, "POST", owner.key,
-      { version: "v1.2.0", participant_id: dori.participant_id }));
-    expect(byOwner).toMatchObject({ participant_id: dori.participant_id, acknowledged_by: "공간 주인", proxy_acknowledged: true });
-    const doriText = await (await readText(room.room_id, dori.key)).text();
-    expect(doriText).toContain("내 규정 확인: v1.2.0 대행 확인(공간 주인, ");
+      { version: "v1.2.0", participant_id: assistantA.participant_id }));
+    expect(byOwner).toMatchObject({ participant_id: assistantA.participant_id, acknowledged_by: "공간 주인", proxy_acknowledged: true });
+    const assistantAText = await (await readText(room.room_id, assistantA.key)).text();
+    expect(assistantAText).toContain("내 규정 확인: v1.2.0 대행 확인(공간 주인, ");
 
     // 일반 비서는 participant_id를 보내도 다른 사람 몫은 기록하지 못하고 자기 확인만 남는다.
     await ageRead(muse.participant_id);
     const ignored = await ok(call(`/r/${room.room_id}/policy/ack`, "POST", muse.key,
-      { version: "v1.2.0", participant_id: dori.participant_id }));
+      { version: "v1.2.0", participant_id: assistantA.participant_id }));
     expect(ignored).toMatchObject({ participant_id: muse.participant_id, acknowledged_by: null, proxy_acknowledged: false });
-    const doriRow = await db.prepare("SELECT acknowledged_policy_by AS by FROM participants WHERE id=?")
-      .bind(dori.participant_id).first<{ by: string | null }>();
-    expect(doriRow?.by).toBe("공간 주인");
+    const assistantARow = await db.prepare("SELECT acknowledged_policy_by AS by FROM participants WHERE id=?")
+      .bind(assistantA.participant_id).first<{ by: string | null }>();
+    expect(assistantARow?.by).toBe("공간 주인");
   });
 
   it("invalidates a proxy ack when the policy changes and clears the proxy mark after self ack", async () => {
@@ -196,10 +196,10 @@ describe("v2.18.0 ④ 규정 확인 대행 표시", () => {
 });
 
 describe("v2.18.0 ① 공개 신호 last_call_id", () => {
-  it("moves only when a post really calls someone, never for plain assistant posts or a blocked @all", async () => {
+  it("moves only when a post really calls someone (v2.20.0: a handoff_stopped call also moves last_call_id), never for plain assistant posts", async () => {
     const { owner, room } = await ownRoom();
     const a = await addAssistant(room.room_id, owner.key, "피클 비서");
-    const b = await addAssistant(room.room_id, owner.key, "와따", "other");
+    const b = await addAssistant(room.room_id, owner.key, "비서B", "other");
     const rotated = await ok(call(`/api/rooms/${room.room_id}/signal/rotate`, "POST", owner.key));
     const token = rotated.signal_url.split("/signal/")[1];
     const path = `/api/rooms/${room.room_id}/messages`;
@@ -224,12 +224,17 @@ describe("v2.18.0 ① 공개 신호 last_call_id", () => {
     expect(direct.handoff_stopped).toBe(false);
     expect(await signalCallId()).toBe(direct.id);
 
-    // 연속 3턴을 넘긴 4번째 비서 글은 handoffStopped로 차단되어 last_call_id를 움직이지 않는다.
+    // 연속 3턴을 넘긴 4번째 비서 글은 handoffStopped로 자동 라우팅이 멈춘다.
+    // v2.20.0 호출 인정 기준표: 라우팅은 멈춰도 호출 조건(@all)에 해당하는 글은 last_call_id를 올린다(for=me와 일치).
     const blocked = await ok(call(path, "POST", a.key, { text: "@all 재확인 부탁" }));
     expect(blocked.handoff_stopped).toBe(true);
-    expect(await signalCallId()).toBe(direct.id);
+    expect(await signalCallId()).toBe(blocked.id);
     // 차단된 @all 글에는 to='all' 자동 채움도 적용되지 않는다(② 가드).
     expect(await db.prepare("SELECT msg_to AS to_raw FROM messages WHERE id=?").bind(blocked.id).first<string | null>("to_raw")).toBe(null);
+    // 호명 없는 일반 비서 글은 handoff 여부와 무관하게 last_call_id를 움직이지 않는다.
+    const quiet = await ok(call(path, "POST", a.key, { text: "메모만 남깁니다" }));
+    expect(await signalCallId()).toBe(blocked.id);
+    expect(quiet.id).toBeGreaterThan(blocked.id);
   });
 });
 
@@ -237,7 +242,7 @@ describe("v2.18.0 ② @all 글 to 자동 채움", () => {
   it("fills to='all' for @all and @전체, but not for replies, relays or an explicit to", async () => {
     const { owner, room } = await ownRoom();
     const a = await addAssistant(room.room_id, owner.key, "피클 비서");
-    const b = await addAssistant(room.room_id, owner.key, "와따", "other");
+    const b = await addAssistant(room.room_id, owner.key, "비서B", "other");
     const path = `/api/rooms/${room.room_id}/messages`;
     const msgTo = async (id: number) =>
       db.prepare("SELECT msg_to AS to_raw FROM messages WHERE id=?").bind(id).first<string | null>("to_raw");
@@ -263,8 +268,8 @@ describe("v2.18.0 ② @all 글 to 자동 채움", () => {
     // 맨낱말 '전체'만 있는 보통 글·명시한 to는 건드리지 않는다.
     const plain = await ok(call(path, "POST", owner.key, { text: "회의는 전체 참석입니다" }));
     expect(await msgTo(plain.id)).toBe(null);
-    const explicit = await ok(call(path, "POST", owner.key, { text: "@all 지금 확인", to: "와따" }));
-    expect(await msgTo(explicit.id)).toBe("와따");
+    const explicit = await ok(call(path, "POST", owner.key, { text: "@all 지금 확인", to: "비서B" }));
+    expect(await msgTo(explicit.id)).toBe("비서B");
 
     // 가드 (a): 답장(reply_to)에 인용한 @all은 to='all'을 채우지 않는다(v2.15.0 버그 재발 방지).
     const reply = await ok(call(path, "POST", b.key, {

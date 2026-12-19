@@ -7,8 +7,8 @@ import {
   SENSITIVE_PATTERN,
   kindMeta,
   resolveIntervalMinutes,
-} from "./constants.js?v=2.18.1";
-import { applyTheme, getThemeMode, onThemeChange } from "./theme.js?v=2.18.1";
+} from "./constants.js?v=2.20.0";
+import { applyTheme, getThemeMode, onThemeChange } from "./theme.js?v=2.20.0";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 
@@ -159,6 +159,23 @@ const ICON_PATHS = {
   ],
   chevronUp: [
     ["path", { d: "M6 15L12 9L18 15" }],
+  ],
+  // v2.20.0 모바일 슬림 UI: 대화 검색 · 전체화면 켜기/끄기
+  search: [
+    ["circle", { cx: 11, cy: 11, r: 6.5 }],
+    ["path", { d: "M16 16L21 21" }],
+  ],
+  expand: [
+    ["path", { d: "M4 9V4H9" }],
+    ["path", { d: "M15 4H20V9" }],
+    ["path", { d: "M20 15V20H15" }],
+    ["path", { d: "M9 20H4V15" }],
+  ],
+  compress: [
+    ["path", { d: "M9 4V9H4" }],
+    ["path", { d: "M20 9H15V4" }],
+    ["path", { d: "M15 20V15H20" }],
+    ["path", { d: "M4 15H9V20" }],
   ],
   person: [
     ["circle", { cx: 12, cy: 8.2, r: 3.4 }],
